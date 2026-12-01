@@ -38,10 +38,13 @@ public sealed class CarteraPilotoServiceTests
     }
 
     [Fact]
-    public void NoAdmiteIdentidadSimuladaNiBiometriaAusente()
+    public void DistingueIdentidadPendienteDeAutorizacionBiometricaAusenteSinHabilitar()
     {
-        foreach (var e in new[] { Lista with { IdentidadVeriff=false }, Lista with { Biometria=false } })
-            Assert.Equal("IDENTIDAD_REQUERIDA", CarteraPilotoService.Evaluar(e, 50).Estado);
+        Assert.Equal("IDENTIDAD_REQUERIDA", CarteraPilotoService.Evaluar(Lista with { IdentidadVeriff=false }, 50).Estado);
+        var consentimiento = CarteraPilotoService.Evaluar(Lista with { Biometria=false }, 50);
+        Assert.Equal("AUTORIZACION_BIOMETRICA_REQUERIDA", consentimiento.Estado);
+        Assert.False(consentimiento.Disponible); Assert.False(consentimiento.Habilitado);
+        Assert.False(consentimiento.RequierePrimerApellido);
     }
 
     [Fact]

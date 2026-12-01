@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ApiError, get, post } from '../../api/client.ts';
 import './SolicitarCupoPanel.css';
+import { ConsentimientoBiometricoPendienteSection } from '../profile/ConsentimientoBiometricoPendienteSection.tsx';
 
 const BASE = '/api/cartera-ordinaria';
 const STORAGE = 'xpay_solicitud_cupo:';
@@ -276,7 +277,10 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
           : disponibilidad?.disponible ? <p>Solicita la evaluación de tu cupo. El resultado se determina al evaluar tu solicitud.</p>
             : <p>{disponibilidad?.mensaje || 'La solicitud de cupo no está disponible en este momento.'}</p>}
       {disponibilidad?.requierePrimerApellido && <Link to="/mi-wallet/perfil">Completar mi primer apellido</Link>}
-      {!disponibilidad?.disponible && !disponibilidad?.requierePrimerApellido && <Link to="/mi-wallet/perfil">Revisar mi perfil</Link>}
+      {!disponibilidad?.disponible && !disponibilidad?.requierePrimerApellido
+        && disponibilidad?.estado !== 'AUTORIZACION_BIOMETRICA_REQUERIDA' && <Link to="/mi-wallet/perfil">Revisar mi perfil</Link>}
+      {disponibilidad?.estado === 'AUTORIZACION_BIOMETRICA_REQUERIDA'
+        && <ConsentimientoBiometricoPendienteSection actor={actor} requerido onActualizado={() => { void cargar(); }} />}
       {!solicitud && !cupoActivo && disponibilidad?.disponible && !recuperacion
         && <button type="button" className="btn-breb" disabled={ocupado} onClick={() => void solicitar()}>{ocupado ? 'Preparando solicitud…' : 'Solicitar mi cupo'}</button>}
       {puedeReintentarSolicitud && <button type="button" className="btn-breb" disabled={ocupado}

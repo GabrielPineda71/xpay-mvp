@@ -139,8 +139,10 @@ public sealed class CarteraPilotoService(
     {
         if (maximo is < 1 or > 50 || !e.CuentaActiva || !e.CorreoVerificado || !e.ClaveVigente || !e.RolPersonal)
             return NoDisponible(e.Habilitado, "Completa y verifica tu cuenta personal para continuar.");
-        if (!e.IdentidadVeriff || !e.Biometria)
+        if (!e.IdentidadVeriff)
             return new(false, e.Habilitado, false, "IDENTIDAD_REQUERIDA", "Completa la verificación de identidad en tu perfil.");
+        if (!e.Biometria)
+            return new(false, e.Habilitado, false, "AUTORIZACION_BIOMETRICA_REQUERIDA", "Revisa y acepta la autorización de verificación de identidad en tu perfil.");
         if (!e.WalletActiva || !e.PreparacionPublica)
             return NoDisponible(e.Habilitado, "Completa la activación de tu Wallet en tu perfil.");
         if (!e.PrimerApellidoPresente)
