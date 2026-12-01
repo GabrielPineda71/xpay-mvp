@@ -7,6 +7,7 @@ import { CambiarContrasenaSection } from '../components/profile/CambiarContrasen
 import { VerificacionIdentidadPublicaSection } from '../components/profile/VerificacionIdentidadPublicaSection.tsx';
 import { PinTransaccionalSection } from '../components/profile/PinTransaccionalSection.tsx';
 import { PreparacionWalletSection } from '../components/profile/PreparacionWalletSection.tsx';
+import { ConsentimientoBiometricoPendienteSection } from '../components/profile/ConsentimientoBiometricoPendienteSection.tsx';
 
 // XPAY-401 (Perfil Fase 2C) — página real de Perfil (ruta mi-wallet/perfil).
 // Misma página de siempre (XPAY-392), ahora con 3 secciones completas:
@@ -56,6 +57,7 @@ function PerfilActual() {
       {accesoPerfil && <p>La activación de tu Wallet está pendiente de las verificaciones adicionales y la habilitación de XPAY.</p>}
 
       {accesoPerfil && <VerificacionIdentidadPublicaSection />}
+      {!accesoPerfil && <ConsentimientoBiometricoPendienteSection actor={user ? `${user.idUsuario}:${user.idPersona}` : null} />}
 
       {/* A. Mi información (incluye verificar correo y celular) */}
       <MiInformacionSection whatsAppPendiente />

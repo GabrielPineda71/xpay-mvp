@@ -94,11 +94,15 @@ public sealed class ConsentimientoBiometricoService(
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         if (await AppLockHelper.AdquirirAsync(db, $"XPAY:CONSENTIMIENTO_KYC:{idUsuario}", ct) < 0)
             throw new InvalidOperationException("Hay otra autorización en curso. Actualiza e intenta de nuevo.");
+        // La elegibilidad de una cuenta existente depende de su KYC actual.
+        // Mismo orden que las actualizaciones de identidad: usuario KYC y luego persona.
+        if (await AppLockHelper.AdquirirAsync(db, $"XPAY:KYC_USUARIO:{idUsuario}", ct) < 0)
+            throw new InvalidOperationException("Tu identidad se está actualizando. Intenta de nuevo.");
         var usuario = await db.Usuarios.AsNoTracking().SingleOrDefaultAsync(u => u.IdUsuario == idUsuario, ct)
             ?? throw new UnauthorizedAccessException("Usuario no disponible.");
         await ContactoVerificacionService.BloquearPersonaAsync(db, usuario.IdPersona, ct);
         if (!await UsuarioElegibleAsync(idUsuario, ct))
-            throw new InvalidOperationException("Confirma tu correo e ingresa con tu cuenta pública activa antes de autorizar la verificación.");
+            throw new InvalidOperationException("Confirma tu correo y completa los requisitos de tu cuenta antes de autorizar la verificación.");
         if (!await TieneConsentimientoVigenteAsync(idUsuario, ct))
         {
             var ahora = timeProvider.GetUtcNow().UtcDateTime;
@@ -128,7 +132,7 @@ public sealed class ConsentimientoBiometricoService(
     internal static void ValidarAceptacion(AutorizarConsentimientoBiometricoRequest request, DocumentoRegistroPublico documento)
     {
         if (request is not { AutorizaBiometria: true })
-            throw new InvalidOperationException("La autorización biométrica es opcional y requiere marcar expresamente la casilla para iniciar Veriff.");
+            throw new InvalidOperationException("La autorización biométrica es opcional y requiere marcar expresamente la casilla.");
         if (!string.Equals(request.VersionDocumento, documento.DatosPublicos.Version, StringComparison.Ordinal))
             throw new InvalidOperationException("El documento de autorización cambió. Recarga la página y revísalo de nuevo.");
     }
@@ -186,14 +190,45 @@ public sealed class ConsentimientoBiometricoService(
             && string.Equals(valor.GetString(), esperado, StringComparison.Ordinal);
 
     public async Task<bool> PuedeIniciarKycAsync(long idUsuario, CancellationToken ct = default) =>
-        Habilitado && await UsuarioElegibleAsync(idUsuario, ct)
+        // La nueva vía de aceptación de cuentas existentes no amplía la
+        // iniciación pública de Veriff ni crea una segunda captura de identidad.
+        Habilitado && await UsuarioPublicoElegibleAsync(idUsuario, ct)
             && await TieneConsentimientoVigenteAsync(idUsuario, ct);
 
     private async Task<bool> UsuarioElegibleAsync(long idUsuario, CancellationToken ct) =>
+        await UsuarioPublicoElegibleAsync(idUsuario, ct) || await UsuarioLegacyElegibleAsync(idUsuario, ct);
+
+    private async Task<bool> UsuarioPublicoElegibleAsync(long idUsuario, CancellationToken ct) =>
         await db.Usuarios.AsNoTracking().AnyAsync(u => u.IdUsuario == idUsuario
             && u.Estado == EstadosUsuario.Activo && u.EmailVerificado
             && db.Personas.Any(p => p.IdPersona == u.IdPersona && p.Estado == "ACTIVA"), ct)
         && await RegistroPublicoService.EsAutorregistroAsync(db, idUsuario, ct);
+
+    // Solo permite que el titular ya verificado manifieste la casilla C que
+    // faltaba en cuentas anteriores al autorregistro. No fabrica aceptaciones
+    // A/B, no altera KYC y no incorpora al piloto ni crea solicitud o cupo.
+    private async Task<bool> UsuarioLegacyElegibleAsync(long idUsuario, CancellationToken ct)
+    {
+        if (idUsuario <= 0 || await RegistroPublicoService.EsAutorregistroAsync(db, idUsuario, ct)) return false;
+        var usuario = await db.Usuarios.AsNoTracking().SingleOrDefaultAsync(u => u.IdUsuario == idUsuario, ct);
+        if (usuario is null || usuario.Estado != EstadosUsuario.Activo || !usuario.EmailVerificado
+            || usuario.RequiereCambioClave) return false;
+        var persona = await db.Personas.AsNoTracking().SingleOrDefaultAsync(p => p.IdPersona == usuario.IdPersona, ct);
+        if (persona is null || persona.Estado != "ACTIVA" || string.IsNullOrWhiteSpace(persona.Email)
+            || await db.Usuarios.AsNoTracking().CountAsync(u => u.IdPersona == persona.IdPersona, ct) != 1) return false;
+        var roles = await (from ur in db.UsuarioRoles.AsNoTracking() join r in db.Roles.AsNoTracking() on ur.IdRol equals r.IdRol
+            where ur.IdUsuario == idUsuario && ur.Estado == "ACTIVO" && r.Estado == "ACTIVO" select r.Codigo).ToListAsync(ct);
+        if (roles.Count != 1 || roles[0] != "USUARIO_FINAL"
+            || await db.LibranzaUsuariosEmpresa.AsNoTracking().AnyAsync(v => v.IdUsuario == idUsuario && v.Estado == "ACTIVO", ct)) return false;
+        var unidadActiva = await db.Database.SqlQueryRaw<long>("""
+            SELECT id_unidad_negocio AS Value FROM dbo.unidades_negocio
+            WHERE id_unidad_negocio={0} AND codigo='XPAY_COL' AND estado='ACTIVA'
+            """, persona.IdUnidadNegocio).AnyAsync(ct);
+        return unidadActiva && await PreparacionWalletService.IdentidadAprobadaAsync(db, usuario, persona, ct)
+            && await db.Wallets.AsNoTracking().Where(w => w.IdPersona == persona.IdPersona
+                && w.IdUnidadNegocio == persona.IdUnidadNegocio && w.TipoWallet == "PERSONA" && w.Estado == "ACTIVA")
+                .Select(w => w.IdWallet).Take(2).CountAsync(ct) == 1;
+    }
 }
 
 public sealed class ConsentimientoBiometricoNoDisponibleException()

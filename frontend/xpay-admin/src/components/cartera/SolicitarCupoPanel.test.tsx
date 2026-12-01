@@ -247,6 +247,41 @@ describe('Solicitud de cupo explícita', () => {
     expect(mockPost).not.toHaveBeenCalled();
   });
 
+  it('una cuenta verificada completa su autorización pendiente y vuelve a solicitar sin consultas automáticas', async () => {
+    disponibilidad = { ...disponibilidad, disponible: false, habilitado: false,
+      estado: 'AUTORIZACION_BIOMETRICA_REQUERIDA', mensaje: 'Revisa y registra tu autorización biométrica para continuar.' };
+    const pendiente = { documento: { version: '1.3', fecha: '2026-11-22', url: 'https://app.xpaycol.com/legal/v1.3/autorizaciones.pdf' },
+      textoCasilla: 'Autorizo expresamente el tratamiento de mis datos biométricos para verificar mi identidad.', aceptado: false, habilitado: true };
+    mockGet.mockImplementation((url: string) => {
+      if (url.endsWith('/disponibilidad')) return Promise.resolve(disponibilidad);
+      if (url.endsWith('/mi-solicitud-actual')) return Promise.resolve({ solicitud: null });
+      if (url.endsWith('/consentimiento-kyc')) return Promise.resolve({ success: true, data: pendiente });
+      if (url.endsWith('/mi-perfil')) return Promise.resolve({ success: true,
+        data: { emailVerificado: true, identidadVerificada: true, estadoKycActual: 'APROBADO' } });
+      return Promise.reject(new Error('No se autorizó otra lectura.'));
+    });
+    mockPost.mockImplementation((url: string) => {
+      if (url.endsWith('/consentimiento-kyc')) {
+        disponibilidad = { ...disponibilidad, disponible: true, estado: 'DISPONIBLE' };
+        return Promise.resolve({ success: true, data: { ...pendiente, aceptado: true } });
+      }
+      return Promise.reject(new Error('No se autorizó originar ni consultar automáticamente.'));
+    });
+    renderPanel();
+    const checkbox = await screen.findByRole('checkbox', { name: pendiente.textoCasilla });
+    expect(checkbox).not.toBeChecked();
+    expect(screen.queryByRole('button', { name: 'Solicitar mi cupo' })).not.toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.click(checkbox);
+    await user.click(screen.getByRole('button', { name: 'Guardar autorización' }));
+    expect(await screen.findByRole('button', { name: 'Solicitar mi cupo' })).toBeEnabled();
+    expect(mockPost).toHaveBeenCalledExactlyOnceWith('/api/usuarios/alta-publica/consentimiento-kyc', {
+      autorizaBiometria: true, versionDocumento: '1.3',
+    });
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+  });
+
   it('sin texto vigente válido no se puede aceptar ni enviar evaluación', async () => {
     actual = { ...RECIBIDA };
     mockGet.mockImplementation((url: string) => url.endsWith('/disponibilidad') ? Promise.resolve(disponibilidad)

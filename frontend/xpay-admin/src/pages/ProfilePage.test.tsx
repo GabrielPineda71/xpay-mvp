@@ -106,6 +106,26 @@ describe('ProfilePage (XPAY-392/401)', () => {
     expect(mockPost).not.toHaveBeenCalledWith('/api/breb/mi-llave/resolver', expect.anything());
   });
 
+  it('una Wallet ya activa ofrece registrar la autorización biométrica pendiente sin repetir Veriff', async () => {
+    mockUser.requierePerfil = false;
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/usuarios/alta-publica/consentimiento-kyc') return Promise.resolve({ success: true, data: {
+        documento: { version: '1.3', fecha: '2026-11-22', url: 'https://app.xpaycol.com/legal/v1.3/autorizaciones.pdf' },
+        textoCasilla: 'Autorizo expresamente el tratamiento de mis datos biométricos.', aceptado: false, habilitado: true,
+      } });
+      if (path === '/api/usuarios/mi-perfil') return Promise.resolve({ success: true, data: { ...MI_PERFIL_BASE, emailVerificado: true } });
+      if (path === '/api/kyc/mi-estado') return Promise.resolve({ success: true, data: { estadoKyc: 'APROBADO' } });
+      if (path === '/api/breb/mi-llave') return Promise.resolve({ success: true, data: null });
+      return Promise.reject(new Error('Lectura fuera del contrato.'));
+    });
+    renderProfilePage();
+    expect(await screen.findByRole('checkbox', { name: 'Autorizo expresamente el tratamiento de mis datos biométricos.' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Guardar autorización' })).toBeDisabled();
+    expect(screen.queryByRole('heading', { name: 'Completa tu registro' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Iniciar verificación de identidad' })).not.toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
   it('F: registrar la llave usa POST /api/breb/mi-llave (nunca /resolver, nunca Passport)', async () => {
     const user = userEvent.setup();
     mockPost.mockResolvedValue({

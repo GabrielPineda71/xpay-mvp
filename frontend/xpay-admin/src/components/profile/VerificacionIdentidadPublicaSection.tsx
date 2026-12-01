@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, get, HttpUncertainError, post } from '../../api/client.ts';
+import { urlDocumentoAutorizacionBiometrica } from './autorizacionBiometrica.ts';
 import './VerificacionIdentidadPublicaSection.css';
 
 interface ApiOk<T> { success: boolean; data: T; }
@@ -28,16 +29,6 @@ export function urlSesionVeriffPublica(value: unknown): string | null {
     return url.href;
   } catch { return null; }
 }
-function urlDocumento(value: string | undefined, version: string | undefined): string | null {
-  try {
-    const url = new URL(value ?? '');
-    return url.protocol === 'https:' && !url.username && !url.password && !url.port
-      && ['app.xpaycol.com', 'app-qa.xpaycol.com'].includes(url.hostname)
-      && (version === '1.2' || version === '1.3') && url.pathname === `/legal/v${version}/autorizaciones.pdf`
-      && !url.search && !url.hash ? url.href : null;
-  } catch { return null; }
-}
-
 // Esta sección consulta el proceso de la cuenta pública. Solo un clic explícito
 // registra la casilla C o inicia Veriff; no habilita Wallet ni productos.
 export function VerificacionIdentidadPublicaSection({ guiado = false, onActualizado }: { guiado?: boolean; onActualizado?: () => void } = {}) {
@@ -94,7 +85,7 @@ export function VerificacionIdentidadPublicaSection({ guiado = false, onActualiz
     return () => { window.removeEventListener('focus', refrescar); document.removeEventListener('visibilitychange', refrescar); };
   }, [cargar]);
 
-  const documentoUrl = urlDocumento(consentimiento?.documento?.url, consentimiento?.documento?.version);
+  const documentoUrl = urlDocumentoAutorizacionBiometrica(consentimiento?.documento?.url, consentimiento?.documento?.version);
   const permiteAutorizacion = consultaVigente && correoVerificado && consentimiento?.habilitado && documentoUrl;
   const permiteVeriff = permiteAutorizacion && consentimiento?.aceptado;
   const sessionUrl = permiteVeriff && kyc?.estadoKyc === 'PENDIENTE' ? urlSesionVeriffPublica(kyc.sessionUrl) : null;
@@ -110,7 +101,7 @@ export function VerificacionIdentidadPublicaSection({ guiado = false, onActualiz
       if (intento !== secuencia.current) return;
       if (!r.success || !r.data?.aceptado || !r.data.habilitado
         || r.data.documento?.version !== consentimiento.documento.version
-        || urlDocumento(r.data.documento?.url, r.data.documento?.version) !== documentoUrl) throw new Error('Autorización no confirmada.');
+        || urlDocumentoAutorizacionBiometrica(r.data.documento?.url, r.data.documento?.version) !== documentoUrl) throw new Error('Autorización no confirmada.');
       setConsentimiento(r.data); setAutoriza(false);
       setAviso('Autorización guardada. Ahora puedes iniciar la verificación de identidad.');
     } catch (err) {
