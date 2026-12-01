@@ -256,7 +256,8 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
         }
         public async ValueTask DisposeAsync()
         {
-            await using (var db = Abrir()) { if (Empleado > 0) { await db.LibranzaAnticipos.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleadoUsuarios.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync();
+            await using (var db = Abrir()) { if (Usuario > 0) await db.PinesTransaccionales.Where(p => p.IdUsuario == Usuario).ExecuteDeleteAsync();
+                if (Empleado > 0) { await db.LibranzaAnticipos.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleadoUsuarios.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync();
                     await db.LibranzaEmpleadoCortesPago.Where(c => c.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleados.Where(e => e.IdEmpleado == Empleado).ExecuteDeleteAsync(); }
                 if (convenio > 0) { await db.LibranzaRangosCobro.Where(r => r.IdConvenio == convenio).ExecuteDeleteAsync(); await db.LibranzaParametrosEmpresas.Where(p => p.IdConvenio == convenio).ExecuteDeleteAsync(); await db.LibranzaEmpresasConvenio.Where(c => c.IdConvenio == convenio).ExecuteDeleteAsync(); } }
             await cuenta.DisposeAsync();
