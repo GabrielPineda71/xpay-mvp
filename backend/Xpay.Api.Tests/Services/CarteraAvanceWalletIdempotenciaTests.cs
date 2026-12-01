@@ -15,7 +15,7 @@ using Xunit;
 namespace Xpay.Api.Tests.Services;
 
 // XPAY-712 - idempotencia durable de ConfirmarAvanceWalletAsync
-// (B-G + limite actual de respuesta). SQL local; sin conexion,
+// (B-G + recibo completo de doce cuotas). SQL local; sin conexion,
 // sale temprano (patron TryConnString del repo). Datos sinteticos
 // aislados por usuario/wallet propios y limpiados en finally.
 [Collection("SqlIntegration")]
@@ -25,8 +25,10 @@ public sealed class CarteraAvanceWalletIdempotenciaTests
     private const string Endpoint = IdempotencyEndpoints.CarteraAvanceWallet;
     private const decimal CupoAprobado = 700000m;
 
-    private static SimularUtilizacionRequest Req(decimal valor = 100000m, int plazo = 1)
-        => new("AVANCE_WALLET", valor, plazo, "MENSUAL");
+    private const string Pin = "258013";
+    private const string ClaveSintetica = "Avance-Sintetico-QA-2026!";
+    private static ConfirmarAvanceWalletRequest Req(decimal valor = 100000m, int plazo = 1)
+        => new("AVANCE_WALLET", valor, plazo, "MENSUAL", Pin);
 
     // B
     [Fact]
@@ -224,27 +226,28 @@ public sealed class CarteraAvanceWalletIdempotenciaTests
         finally { await LimpiarAsync(cs, s); }
     }
 
-    // Extra - DOCUMENTA la limitacion ACTUAL (respuesta_data_json
-    // NVARCHAR(1000)): 12 cuotas exceden el limite y la operacion
-    // falla en cerrado con rollback total. NO es especificacion
-    // permanente; si el limite se amplia, este test debe cambiar.
+    // Compact receipt must support the complete original 12-cuota schedule.
     [Fact]
-    public async Task Limite_actual_respuesta_grande_falla_cerrado()
+    public async Task Doce_cuotas_reconstruye_recibo_completo_sin_duplicar_desembolso()
     {
         if (!TryConnString(out var cs)) return;
         var s = new Sembrados();
         try
         {
             var u = await SembrarAsync(cs, s);
-            var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => Svc(cs).ConfirmarAvanceWalletAsync(Req(plazo: 12), u.IdUsuario, Guid.NewGuid()));
-            Assert.Contains("límite de almacenamiento de idempotencia", ex.Message);
+            var key = Guid.NewGuid();
+            var original = await Svc(cs).ConfirmarAvanceWalletAsync(Req(plazo: 12), u.IdUsuario, key);
+            var replay = await Svc(cs).ConfirmarAvanceWalletAsync(Req(plazo: 12), u.IdUsuario, key);
+            Assert.False(original.Replayed); Assert.True(replay.Replayed);
+            Assert.Equal(12, original.Data.Cuotas.Count);
+            Assert.Equal(original.Data with { Cuotas = replay.Data.Cuotas }, replay.Data);
+            Assert.Equal<CuotaSimuladaDto>(original.Data.Cuotas, replay.Data.Cuotas);
 
             var e = await EfectosAsync(cs, u);
-            Assert.Equal((0, 0, 0), (e.Utilizaciones, e.LedgerTx, e.MovWallet));
-            Assert.Equal(0m, e.CupoUsado);
-            Assert.Equal(0m, e.Saldo);
-            Assert.Empty(e.Idem);
+            Assert.Equal((1, 1, 1), (e.Utilizaciones, e.LedgerTx, e.MovWallet));
+            Assert.Equal(100000m, e.CupoUsado);
+            Assert.Equal(100000m, e.Saldo);
+            Assert.True(Assert.Single(e.Idem).RespuestaDataJson!.Length < 1000);
         }
         finally { await LimpiarAsync(cs, s); }
     }
@@ -315,7 +318,7 @@ public sealed class CarteraAvanceWalletIdempotenciaTests
             usuario = new Usuario
             {
                 IdPersona = persona.IdPersona, NombreUsuario = $"avance_test_{Guid.NewGuid().ToString("N")[..12]}",
-                PasswordHash = "x", Estado = "ACTIVO", FechaCreacion = ahora,
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(ClaveSintetica), Estado = "ACTIVO", FechaCreacion = ahora,
             };
             ctx.Usuarios.Add(usuario);
             await ctx.SaveChangesAsync();
@@ -348,6 +351,9 @@ public sealed class CarteraAvanceWalletIdempotenciaTests
         ctx.CarteraCuposOrdinarios.Add(cupo);
         await ctx.SaveChangesAsync();
         s.Cupos.Add((cupo.IdCupo, usuario.IdUsuario));
+
+        await new PinTransaccionalService(ctx).CrearAsync(usuario.IdUsuario,
+            new CrearPinRequest { ClaveActual = ClaveSintetica, Pin = Pin, ConfirmacionPin = Pin });
 
         return new SeedUser(usuario.IdUsuario, wallet.IdWallet);
     }
@@ -414,7 +420,11 @@ public sealed class CarteraAvanceWalletIdempotenciaTests
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.wallets WHERE id_wallet = {id}");
             }
             foreach (var id in s.Usuarios)
+            {
+                await ctx.Auditorias.Where(a => a.IdUsuario == id).ExecuteDeleteAsync();
+                await ctx.PinesTransaccionales.Where(p => p.IdUsuario == id).ExecuteDeleteAsync();
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.usuarios WHERE id_usuario = {id}");
+            }
             foreach (var id in s.Personas)
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.personas WHERE id_persona = {id}");
         }

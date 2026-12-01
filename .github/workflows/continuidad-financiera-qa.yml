@@ -20,7 +20,7 @@ jobs:
   sql-continuidad:
     if: github.repository == 'GabrielPineda71/xpay-mvp' && github.ref == 'refs/heads/qa/continuidad-financiera-20261130'
     name: Continuidad SQL efimera (sin proveedores)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - name: Checkout del commit QA (sin credencial persistida)
@@ -37,10 +37,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo rm -f /usr/share/keyrings/microsoft-prod.gpg
-          curl -sSfL https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/trusted.gpg.d/microsoft-prod.asc > /dev/null
+          curl --retry 3 --retry-delay 2 -sSfL https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/trusted.gpg.d/microsoft-prod.asc > /dev/null
           echo "deb [arch=amd64] https://packages.microsoft.com/ubuntu/22.04/prod jammy main" | sudo tee /etc/apt/sources.list.d/msprod.list > /dev/null
-          sudo apt-get update -q
-          sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18 unixodbc-dev
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo ACCEPT_EULA=Y apt-get -o Acquire::Retries=3 install -y mssql-tools18 unixodbc-dev
           echo "/opt/mssql-tools18/bin" >> "$GITHUB_PATH"
 
       - name: Iniciar SQL aislado con clave aleatoria solo de esta ejecucion
@@ -100,6 +100,15 @@ jobs:
           --filter 'FullyQualifiedName~Continuidad'
           --results-directory TestResults/continuidad
           --logger 'trx;LogFileName=continuidad-sql.trx'
+
+      - name: Conservar diagnostico focal antes de la bateria completa
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuidad-qa-sql-focal-${{ github.sha }}-${{ github.run_attempt }}
+          path: TestResults/continuidad/*.trx
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Bateria backend completa ademas de continuidad (SQL real)
         if: always() && steps.schema.outcome == 'success' && steps.build.outcome == 'success'

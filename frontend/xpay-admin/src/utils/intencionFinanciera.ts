@@ -5,6 +5,8 @@ export interface IntencionFinanciera { version: 1; actor: string; ruta: string; 
 export interface IntentoFinanciero { intencion: IntencionFinanciera; recuperado: boolean; }
 const PREFIJO = 'xpay_operacion_pendiente:v1:';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AVANCE_LEGADO = 'xpay_avance_wallet_idempotency';
+const AVANCE_RUTA = '/api/cartera-ordinaria/confirmar-avance-wallet';
 export function actorSesionFinanciero(): ActorFinanciero {
   const user = JSON.parse(localStorage.getItem('xpay_user') ?? 'null') as ActorFinanciero | null;
   if (!user) throw new Error('Vuelve a ingresar antes de confirmar la operación.');
@@ -67,7 +69,8 @@ export async function prepararIntencion(user: ActorFinanciero, ruta: string, dat
       if (previa.huella !== huella) throw new Error('Hay una operación pendiente. Revisa su estado antes de cambiar los datos.');
       return { intencion: previa, recuperado: true };
     }
-    const importe = Number(datosSinSecretos.Monto ?? datosSinSecretos.valor ?? datosSinSecretos.valorPago);
+    const importe = Number(datosSinSecretos.Monto ?? datosSinSecretos.valor ?? datosSinSecretos.valorPago
+      ?? datosSinSecretos.valorCapital ?? datosSinSecretos.valorCompra);
     if (!Number.isFinite(importe) || importe <= 0) throw new Error('El monto de la operación no es válido.');
     const intencion: IntencionFinanciera = { version: 1, actor, ruta, key: crypto.randomUUID(), huella, fecha: Date.now(), importe };
     if (Number.isSafeInteger(datosSinSecretos.idUtilizacion) && Number(datosSinSecretos.idUtilizacion) > 0)
@@ -77,6 +80,49 @@ export async function prepararIntencion(user: ActorFinanciero, ruta: string, dat
     return { intencion, recuperado: false };
   };
   return navigator.locks ? navigator.locks.request(storageKey(actor, ruta), preparar) : preparar();
+}
+
+// El cliente anterior guardaba un intento de avance sin actor en sessionStorage.
+// Se conserva exactamente su GUID: la pertenencia se comprueba por GET propio en
+// el servidor, nunca suponiendo que el registro local autoriza un desembolso.
+export async function migrarAvanceLegado(user: ActorFinanciero): Promise<IntencionFinanciera | null> {
+  const actor = actorFinanciero(user);
+  const raw = sessionStorage.getItem(AVANCE_LEGADO);
+  if (raw === null) return intencionPendiente(user, AVANCE_RUTA);
+  let legado: { key?: unknown; intencion?: unknown } | null = null;
+  try { legado = JSON.parse(raw); } catch { /* Nunca tratar corrupción como ausencia. */ }
+  if (!legado || Object.keys(legado).some(k => !['key', 'intencion'].includes(k)) || typeof legado.key !== 'string' || !GUID.test(legado.key)
+    || legado.key === '00000000-0000-0000-0000-000000000000' || typeof legado.intencion !== 'string')
+    throw new Error('No pudimos recuperar un desembolso anterior. Contacta a XPAY antes de solicitar otro.');
+  const partes = legado.intencion.split('|');
+  const importe = Number(partes[1]); const plazo = Number(partes[2]);
+  if (partes.length !== 4 || partes[0] !== 'AVANCE_WALLET' || !/^(0|[1-9]\d*)\.\d{2}$/.test(partes[1])
+    || !Number.isFinite(importe) || importe <= 0 || !Number.isSafeInteger(Math.round(importe * 100))
+    || importe.toFixed(2) !== partes[1] || !/^[1-9]\d*$/.test(partes[2]) || !Number.isSafeInteger(plazo) || plazo > 2147483647
+    || !['MENSUAL', 'QUINCENAL'].includes(partes[3]))
+    throw new Error('Los datos del desembolso anterior requieren revisión. Contacta a XPAY antes de solicitar otro.');
+  const datos = { tipoUtilizacion: 'AVANCE_WALLET', valorCapital: importe, plazoMeses: plazo, frecuencia: partes[3] };
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonico(datos)));
+  const huella = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  const key = legado.key;
+  const migrar = () => {
+    if (actorFinanciero(user) !== actor) throw new Error('Tu sesión cambió. Vuelve a ingresar.');
+    const previa = intencionPendiente(user, AVANCE_RUTA);
+    if (previa && (previa.key !== key || previa.huella !== huella || previa.importe !== importe))
+      throw new Error('Hay dos registros de desembolso pendientes de revisar. Contacta a XPAY antes de solicitar otro.');
+    const actualLegado = sessionStorage.getItem(AVANCE_LEGADO);
+    if (actualLegado !== raw && !(actualLegado === null && previa?.key === key))
+      throw new Error('El desembolso anterior cambió mientras lo recuperábamos. Actualiza la página antes de continuar.');
+    const intencion: IntencionFinanciera = previa ?? { version: 1, actor, ruta: AVANCE_RUTA, key, huella, fecha: Date.now(), importe };
+    if (!previa) localStorage.setItem(storageKey(actor, AVANCE_RUTA), JSON.stringify(intencion));
+    const confirmada = intencionPendiente(user, AVANCE_RUTA);
+    if (confirmada?.key !== key || confirmada.huella !== huella)
+      throw new Error('No pudimos conservar el desembolso anterior. Contacta a XPAY antes de solicitar otro.');
+    // Nunca se elimina la única copia antes de confirmar la persistencia nueva.
+    sessionStorage.removeItem(AVANCE_LEGADO);
+    return confirmada;
+  };
+  return navigator.locks ? navigator.locks.request(storageKey(actor, AVANCE_RUTA), migrar) : migrar();
 }
 export function vincularIntencion(user: ActorFinanciero, intencion: IntencionFinanciera, recurso: number): void {
   if (!Number.isSafeInteger(recurso) || recurso <= 0 || intencionPendiente(user, intencion.ruta)?.key !== intencion.key)

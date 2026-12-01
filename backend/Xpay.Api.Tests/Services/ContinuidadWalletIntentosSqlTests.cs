@@ -44,6 +44,8 @@ public sealed class ContinuidadWalletIntentosSqlTests
         Assert.Equal(900m, await db.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
         Assert.Equal(1, await db.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
         Assert.Equal(tipo == "qr" ? 1 : 2, await db.WalletMovimientos.CountAsync(m => m.IdTransaccionLedger == f.Ledger));
+        Assert.Equal(IdempotencyStore.ExpiracionFinanciera,
+            await db.WalletIdempotencias.Where(i => i.IdUsuario == f.Usuario && i.IdempotencyKey == f.Key).Select(i => i.FechaExpiracion).SingleAsync());
     }
 
     [Theory]
@@ -119,6 +121,112 @@ public sealed class ContinuidadWalletIntentosSqlTests
         Assert.Empty(method.GetCustomAttributes(typeof(OperacionFinancieraAttribute), true));
     }
 
+    [Theory]
+    [InlineData("transferencia")]
+    [InlineData("qr")]
+    public async Task Contexto_ya_rastreado_no_sobrescribe_otra_operacion_confirmada(string tipo)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync(tipo);
+        await using var obsoleto = f.Abrir();
+        await obsoleto.WalletSaldos.Where(s => s.IdWallet == f.Wallet || s.IdWallet == f.WalletDestino).LoadAsync();
+        await using (var fresco = f.Abrir()) await f.OperarAsync(fresco, tipo, Guid.NewGuid(), 200m);
+        await f.OperarAsync(obsoleto, tipo, Guid.NewGuid(), 100m);
+        await using var lectura = f.Abrir();
+        Assert.Equal(600m, await lectura.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
+        if (tipo == "transferencia")
+            Assert.Equal(1400m, await lectura.WalletSaldos.Where(s => s.IdWallet == f.WalletDestino).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(3, await lectura.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
+    [Theory]
+    [InlineData("transferencia")]
+    [InlineData("qr")]
+    public async Task Otra_familia_reserva_BreB_sin_perder_retenido_al_pagar_con_contexto_viejo(string tipo)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync(tipo);
+        await using var obsoleto = f.Abrir();
+        await obsoleto.WalletSaldos.Where(s => s.IdWallet == f.Wallet).LoadAsync();
+        await using (var fresco = f.Abrir())
+            await f.ReservarBrebAsync(fresco, 200m);
+        await f.OperarAsync(obsoleto, tipo, Guid.NewGuid(), 100m);
+        await using var lectura = f.Abrir();
+        var saldo = await lectura.WalletSaldos.SingleAsync(s => s.IdWallet == f.Wallet);
+        Assert.Equal(600m, saldo.SaldoDisponible); Assert.Equal(200m, saldo.SaldoRetenido);
+        Assert.Equal(3, await lectura.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
+    [Fact]
+    public async Task P2P_y_QR_concurrentes_comparten_saldo_sin_perder_debito_y_replay_no_repite()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync("qr");
+        var p2p = Guid.NewGuid(); var qr = Guid.NewGuid();
+        await using var a = f.Abrir(); await using var b = f.Abrir();
+        await a.WalletSaldos.Where(s => s.IdWallet == f.Wallet).LoadAsync();
+        await b.WalletSaldos.Where(s => s.IdWallet == f.Wallet).LoadAsync();
+        await Task.WhenAll(f.OperarAsync(a, "transferencia", p2p, 100m), f.OperarAsync(b, "qr", qr, 100m));
+        await using var lectura = f.Abrir();
+        await f.OperarAsync(lectura, "transferencia", p2p, 100m);
+        await f.OperarAsync(lectura, "qr", qr, 100m);
+        Assert.Equal(700m, await lectura.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(1100m, await lectura.WalletSaldos.Where(s => s.IdWallet == f.WalletDestino).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(3, await lectura.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
+    [Theory]
+    [InlineData("transferencia")]
+    [InlineData("qr")]
+    public async Task POST_replay_no_confirma_recibo_con_ledger_corrupto_y_no_vuelve_a_operar(string tipo)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync(tipo);
+        await using var db = f.Abrir();
+        await db.WalletIdempotencias.Where(i => i.IdUsuario == f.Usuario && i.IdempotencyKey == f.Key)
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.IdTransaccionLedger, (long?)long.MaxValue));
+        await Assert.ThrowsAsync<Xpay.Api.Exceptions.IdempotencyUnavailableException>(() => f.OperarAsync(db, tipo, f.Key, 100m));
+        Assert.Equal(900m, await db.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(1, await db.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
+    [Theory]
+    [InlineData("transferencia")]
+    [InlineData("qr")]
+    public async Task Fracciones_que_SQL_redondearia_no_crean_intencion_ni_movimiento(string tipo)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync(tipo);
+        await using var db = f.Abrir(); var key = Guid.NewGuid();
+        await Assert.ThrowsAsync<ArgumentException>(() => f.OperarAsync(db, tipo, key, 0.001m));
+        Assert.False(await db.WalletIdempotencias.AnyAsync(i => i.IdUsuario == f.Usuario && i.IdempotencyKey == key));
+        Assert.Equal(900m, await db.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(1, await db.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
+    [Theory]
+    [InlineData("transferencia")]
+    [InlineData("qr")]
+    public async Task Rechazo_precommit_no_deja_reserva_y_misma_clave_puede_completar_despues(string tipo)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new ReceiptFixture(cs); await f.CrearAsync(tipo); var key = Guid.NewGuid();
+        await using (var prep = f.Abrir())
+            await prep.WalletSaldos.Where(s => s.IdWallet == f.Wallet).ExecuteUpdateAsync(s => s.SetProperty(x => x.SaldoDisponible, 0m));
+        await using (var fallo = f.Abrir())
+            await Assert.ThrowsAsync<InvalidOperationException>(() => f.OperarAsync(fallo, tipo, key, 100m));
+        await using (var prep = f.Abrir())
+        {
+            Assert.False(await prep.WalletIdempotencias.AnyAsync(i => i.IdUsuario == f.Usuario && i.IdempotencyKey == key));
+            Assert.Equal(1, await prep.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+            // Restore this synthetic fixture's funds after the failed attempt.
+            await prep.WalletSaldos.Where(s => s.IdWallet == f.Wallet).ExecuteUpdateAsync(s => s.SetProperty(x => x.SaldoDisponible, 900m));
+        }
+        await using var ok = f.Abrir(); await f.OperarAsync(ok, tipo, key, 100m);
+        Assert.Equal(800m, await ok.WalletSaldos.Where(s => s.IdWallet == f.Wallet).Select(s => s.SaldoDisponible).SingleAsync());
+        Assert.Equal(2, await ok.LedgerTransacciones.CountAsync(t => t.CreadoPor == f.Usuario));
+    }
+
     private static WalletIntentosController Controller(XpayDbContext db, long usuario) => new(db)
     {
         ControllerContext = new() { HttpContext = new DefaultHttpContext
@@ -136,6 +244,7 @@ public sealed class ContinuidadWalletIntentosSqlTests
         public Guid Key { get; } = Guid.NewGuid();
         public long Ledger { get; private set; }
         public object Recibo { get; private set; } = null!;
+        private string? qrCodigo;
         public XpayDbContext Abrir() => origen.Abrir();
 
         public async Task CrearAsync(string tipo)
@@ -160,6 +269,7 @@ public sealed class ContinuidadWalletIntentosSqlTests
                 db.ComercioTiendas.Add(shop); await db.SaveChangesAsync(); tienda = shop.IdTienda;
                 var code = new QrComercio { IdComercio = comercio, IdTienda = tienda, CodigoQr = "CONT-QR-" + Guid.NewGuid().ToString("N"), Estado = "ACTIVO", FechaCreacion = now };
                 db.QrComercios.Add(code); await db.SaveChangesAsync(); qr = code.IdQr;
+                qrCodigo = code.CodigoQr;
                 var result = await new PagoQrService(db, NullLogger<PagoQrService>.Instance).PagarQrAsync(origen.Wallet, origen.Usuario, Key,
                     new PagoQrRequest { CodigoQr = code.CodigoQr, Valor = 100m, Descripcion = "Pago QR sintético de continuidad" });
                 Recibo = result.Data; Ledger = result.Data.IdTransaccion;
@@ -168,6 +278,21 @@ public sealed class ContinuidadWalletIntentosSqlTests
             var node = JsonNode.Parse(row.RespuestaDataJson!)!.AsObject(); node["datoExtra"] = "synthetic-not-public";
             row.RespuestaDataJson = node.ToJsonString(); await db.SaveChangesAsync();
         }
+
+        public async Task OperarAsync(XpayDbContext db, string tipo, Guid key, decimal valor)
+        {
+            if (tipo == "transferencia")
+            {
+                var username = await db.Usuarios.Where(u => u.IdUsuario == destino.Usuario).Select(u => u.NombreUsuario).SingleAsync();
+                await new WalletOperacionService(db, new DestinatarioWalletService(db)).TransferirWalletAsync(Wallet, Usuario, key,
+                    new() { IdWalletDestino = WalletDestino, UsuarioDestinoEsperado = username, Valor = valor, Descripcion = "Transferencia sintética de continuidad" });
+            }
+            else await new PagoQrService(db, NullLogger<PagoQrService>.Instance).PagarQrAsync(Wallet, Usuario, key,
+                new() { CodigoQr = qrCodigo!, Valor = valor, Descripcion = "Pago QR sintético de continuidad" });
+        }
+
+        public async Task ReservarBrebAsync(XpayDbContext db, decimal valor) =>
+            await origen.Servicio(db, new BrebContinuidadPaymentFake()).SolicitarRetiroRealAsync(origen.Persona, Usuario, valor, Guid.NewGuid());
 
         public async ValueTask DisposeAsync()
         {

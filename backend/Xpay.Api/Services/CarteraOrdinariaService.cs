@@ -1,5 +1,6 @@
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
@@ -284,12 +285,15 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
     // ── Confirmación real: AVANCE_WALLET ────────────────────────────────
     // XPAY-712 - idempotencia durable, mismo patrón que PagoQrService.
     public async Task<IdempotentOperationResult<ConfirmacionUtilizacionDto>> ConfirmarAvanceWalletAsync(
-        SimularUtilizacionRequest req,
+        ConfirmarAvanceWalletRequest req,
         long idUsuario,
         Guid idempotencyKey)
     {
-        if (!string.Equals(req.TipoUtilizacion, "AVANCE_WALLET", StringComparison.OrdinalIgnoreCase))
+        req = req with { TipoUtilizacion = req.TipoUtilizacion?.Trim().ToUpperInvariant() ?? "", Frecuencia = req.Frecuencia?.Trim().ToUpperInvariant() ?? "" };
+        if (!string.Equals(req.TipoUtilizacion, "AVANCE_WALLET", StringComparison.Ordinal))
             throw new ArgumentException("Solo se puede confirmar utilización de tipo AVANCE_WALLET en esta fase");
+        if (idempotencyKey == Guid.Empty) throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
+        if (decimal.Round(req.ValorCapital, 2) != req.ValorCapital) throw new ArgumentException("El monto admite como máximo dos decimales.");
 
         const string endpoint = IdempotencyEndpoints.CarteraAvanceWallet;
         var requestHash = IdempotencyHashHelper.ComputeAvanceWalletHash(
@@ -298,6 +302,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
             req.ValorCapital,
             req.PlazoMeses,
             req.Frecuencia);
+        var pin = await VerificarPinParaCarteraAsync(idUsuario, req.Pin);
 
         // Todo lo que sigue se lee y revalida dentro de la transacción — nunca se confía en
         // valores ya calculados por el cliente (simulación previa), solo en TipoUtilizacion/
@@ -308,6 +313,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
         {
             // XPAY-712 - reserva EN_PROCESO, primera escritura de la transacción.
             var idem = IdempotencyStore.NuevaReserva(idUsuario, endpoint, idempotencyKey, requestHash);
+            idem.FechaExpiracion = new DateTime(9999, 12, 31, 23, 59, 59, 999, DateTimeKind.Utc);
             db.WalletIdempotencias.Add(idem);
             try
             {
@@ -318,11 +324,13 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 await tx.RollbackAsync();
                 rolledBack = true;
                 db.ChangeTracker.Clear();
-                return await IdempotencyStore.ResolverReplayAsync<ConfirmacionUtilizacionDto>(
-                    db, idUsuario, endpoint, idempotencyKey, requestHash);
+                await ValidarHashReplayOriginacionAsync(idUsuario, endpoint, idempotencyKey, requestHash);
+                return new(await ObtenerIntentoAvanceWalletAsync(idUsuario, idempotencyKey)
+                    ?? throw new IdempotencyUnavailableException("No pudimos recuperar el desembolso. Conserva la misma solicitud."), true);
             }
 
-            var param = await GetParametroValidadoAsync(req);
+            await BloquearPinParaCarteraAsync(idUsuario, pin);
+            var param = await GetParametroValidadoAsync(new(req.TipoUtilizacion, req.ValorCapital, req.PlazoMeses, req.Frecuencia));
 
             // ── Lock pesimista sobre el cupo del usuario ────────────────────
             // WITH (UPDLOCK, ROWLOCK) toma un lock exclusivo de actualización sobre esa fila
@@ -335,6 +343,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 .FromSqlInterpolated($"SELECT * FROM cartera_cupos_ordinarios WITH (UPDLOCK, ROWLOCK) WHERE id_usuario = {idUsuario}")
                 .FirstOrDefaultAsync()
                 ?? throw new KeyNotFoundException("No tienes un cupo ordinario asignado");
+            await db.Entry(cupo).ReloadAsync();
             if (cupo.Estado != "ACTIVO")
                 throw new InvalidOperationException("Tu cupo ordinario no está activo");
             if (cupo.FechaVencimiento.HasValue && cupo.FechaVencimiento.Value < DateTime.UtcNow)
@@ -356,6 +365,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {wallet.IdWallet}")
                 .FirstOrDefaultAsync()
                 ?? throw new InvalidOperationException("La wallet no tiene registro de saldo");
+            await db.Entry(saldo).ReloadAsync();
 
             var (frecuencia, n, cuotasSimuladas, sumInteres, totalAval, totalAdmin, totalIva, valorCuota, valorTotalPagar) =
                 CalcularAmortizacion(param, req.ValorCapital, req.PlazoMeses, req.Frecuencia);
@@ -492,10 +502,8 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 NuevoCupoDisponible: cupo.CupoAprobado - cupo.CupoUsado,
                 Cuotas:              cuotasSimuladas);
 
-            var respuestaJson = System.Text.Json.JsonSerializer.Serialize(resultado);
-            if (respuestaJson.Length > 1000)
-                throw new InvalidOperationException(
-                    "La respuesta del desembolso excede el límite de almacenamiento de idempotencia.");
+            var respuestaJson = System.Text.Json.JsonSerializer.Serialize(new OriginacionReplay(1, utilizacion.IdUtilizacion,
+                ledgerTx.IdTransaccionLedger, null, now, saldoDespues, cupo.CupoUsado, cupo.CupoAprobado - cupo.CupoUsado));
             IdempotencyStore.MarcarCompletada(idem, httpStatus: 200,
                 idRecurso: utilizacion.IdUtilizacion,
                 idTransaccionLedger: ledgerTx.IdTransaccionLedger,
@@ -999,15 +1007,32 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
     }
 
     // ── Compra QR con Cupo Ordinario ─────────────────────────────────────
-    public async Task<PagarQrConCupoResultDto> PagarQrConCupoAsync(PagarQrConCupoRequest req, long idUsuario)
+    public async Task<IdempotentOperationResult<PagarQrConCupoResultDto>> PagarQrConCupoAsync(PagarQrConCupoRequest req, long idUsuario, Guid idempotencyKey)
     {
+        req = req with { QrCode = req.QrCode?.Trim() ?? "", Frecuencia = req.Frecuencia?.Trim().ToUpperInvariant() ?? "" };
+        if (idempotencyKey == Guid.Empty) throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
+        if (req.QrCode.Length == 0) throw new ArgumentException("El código QR es requerido.");
         if (req.ValorCompra <= 0)
             throw new ArgumentException("El valor de la compra debe ser mayor a cero");
+        const string endpoint = IdempotencyEndpoints.CarteraCompraQrCupo;
+        var hash = IdempotencyHashHelper.ComputeCompraQrCupoHash(idUsuario, req.QrCode, req.ValorCompra, req.PlazoMeses, req.Frecuencia);
         var pin = await VerificarPinParaCarteraAsync(idUsuario, req.Pin);
 
         await using var tx = await db.Database.BeginTransactionAsync();
+        var rolledBack = false;
         try
         {
+            var idem = IdempotencyStore.NuevaReserva(idUsuario, endpoint, idempotencyKey, hash);
+            idem.FechaExpiracion = new DateTime(9999, 12, 31, 23, 59, 59, 999, DateTimeKind.Utc);
+            db.WalletIdempotencias.Add(idem);
+            try { await db.SaveChangesAsync(); }
+            catch (Exception ex) when (SqlExceptionHelper.IsUniqueViolation(ex))
+            {
+                await tx.RollbackAsync(); rolledBack = true; db.ChangeTracker.Clear();
+                await ValidarHashReplayOriginacionAsync(idUsuario, endpoint, idempotencyKey, hash);
+                return new(await ObtenerIntentoCompraQrCupoAsync(idUsuario, idempotencyKey)
+                    ?? throw new IdempotencyUnavailableException("No pudimos recuperar la compra. Conserva la misma solicitud."), true);
+            }
             await BloquearPinParaCarteraAsync(idUsuario, pin);
             // Resolución QR → comercio → tienda: misma consulta que PagoQrService.PagarQrAsync,
             // sin modificarla, para no divergir del flujo de pago con Wallet ya existente.
@@ -1198,9 +1223,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
             if (totalD != totalC)
                 throw new InvalidOperationException($"Ledger desbalanceado: DR={totalD} CR={totalC}.");
 
-            await tx.CommitAsync();
-
-            return new PagarQrConCupoResultDto(
+            var resultado = new PagarQrConCupoResultDto(
                 IdUtilizacion:        utilizacion.IdUtilizacion,
                 IdVentaQr:            venta.IdVentaQr,
                 IdTransaccionLedger:  ledgerTx.IdTransaccionLedger,
@@ -1210,12 +1233,131 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 EstadoUtilizacion:    utilizacion.Estado,
                 EstadoVentaQr:        venta.Estado,
                 Cuotas:               cuotasSimuladas);
+            IdempotencyStore.MarcarCompletada(idem, 200, utilizacion.IdUtilizacion, ledgerTx.IdTransaccionLedger,
+                System.Text.Json.JsonSerializer.Serialize(new OriginacionReplay(1, utilizacion.IdUtilizacion,
+                    ledgerTx.IdTransaccionLedger, venta.IdVentaQr, now, 0m, cupo.CupoUsado, cupo.CupoAprobado - cupo.CupoUsado)));
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return new(resultado, false);
         }
         catch
         {
-            await tx.RollbackAsync();
+            if (!rolledBack) await tx.RollbackAsync();
             throw;
         }
+    }
+
+    // Compact durable receipts retain original balances and timestamp. The
+    // schedule comes from immutable contractual cuota fields, never its paid
+    // amounts, current saldo or current state. No PIN or customer PII is stored.
+    private sealed record OriginacionReplay(int Version, long IdUtilizacion, long IdLedger, long? IdVenta,
+        DateTime FechaDesembolso, decimal SaldoWallet, decimal CupoUsado, decimal CupoDisponible);
+    private sealed record ReciboOriginacion(CarteraUtilizacion Utilizacion, OriginacionReplay Snapshot,
+        List<CuotaSimuladaDto> Cuotas, VentaQr? Venta);
+
+    private async Task ValidarHashReplayOriginacionAsync(long usuario, string endpoint, Guid key, byte[] hash)
+    {
+        try { _ = await IdempotencyStore.ResolverReplayAsync<System.Text.Json.JsonElement>(db, usuario, endpoint, key, hash); }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException)
+        { throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante. Conserva la misma solicitud."); }
+    }
+
+    public async Task<ConfirmacionUtilizacionDto?> ObtenerIntentoAvanceWalletAsync(long usuario, Guid key)
+    {
+        var recibo = await LeerOriginacionAsync(usuario, key, false);
+        return recibo is null ? null : new(recibo.Utilizacion.IdUtilizacion, "AVANCE_WALLET", recibo.Utilizacion.ValorCapital,
+            "DESEMBOLSADO", recibo.Snapshot.FechaDesembolso, recibo.Snapshot.SaldoWallet, recibo.Snapshot.CupoDisponible, recibo.Cuotas);
+    }
+
+    public async Task<PagarQrConCupoResultDto?> ObtenerIntentoCompraQrCupoAsync(long usuario, Guid key)
+    {
+        var recibo = await LeerOriginacionAsync(usuario, key, true);
+        return recibo is null ? null : new(recibo.Utilizacion.IdUtilizacion, recibo.Venta!.IdVentaQr, recibo.Snapshot.IdLedger,
+            recibo.Utilizacion.ValorCapital, recibo.Snapshot.CupoUsado, recibo.Snapshot.CupoDisponible,
+            "DESEMBOLSADO", "CONTINGENCIA", recibo.Cuotas);
+    }
+
+    private async Task<ReciboOriginacion?> LeerOriginacionAsync(long usuario, Guid key, bool qr)
+    {
+        if (key == Guid.Empty) throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
+        var endpoint = qr ? IdempotencyEndpoints.CarteraCompraQrCupo : IdempotencyEndpoints.CarteraAvanceWallet;
+        var row = await db.WalletIdempotencias.AsNoTracking().SingleOrDefaultAsync(i => i.IdUsuario == usuario
+            && i.Endpoint == endpoint && i.IdempotencyKey == key);
+        if (row is null || row.Estado != "COMPLETADA") return null;
+        try
+        {
+            if (row.HttpStatus != 200 || row.FechaCompletado is null || row.IdTransaccionLedger is null)
+                throw new InvalidOperationException();
+            using var json = System.Text.Json.JsonDocument.Parse(row.RespuestaDataJson ?? "null");
+            ConfirmacionUtilizacionDto? legado = null;
+            OriginacionReplay? snapshot;
+            if (json.RootElement.TryGetProperty("Version", out _))
+                snapshot = json.RootElement.Deserialize<OriginacionReplay>();
+            else if (!qr)
+            {
+                legado = json.RootElement.Deserialize<ConfirmacionUtilizacionDto>() ?? throw new InvalidOperationException();
+                snapshot = new(1, legado.IdUtilizacion, row.IdTransaccionLedger.Value, null, legado.FechaDesembolso,
+                    legado.NuevoSaldoWallet, 0m, legado.NuevoCupoDisponible);
+            }
+            else throw new InvalidOperationException();
+            if (snapshot is null || snapshot.Version != 1 || snapshot.IdUtilizacion <= 0 || snapshot.IdLedger <= 0
+                || snapshot.IdUtilizacion != row.IdRecurso || snapshot.IdLedger != row.IdTransaccionLedger
+                || snapshot.SaldoWallet < 0 || snapshot.CupoUsado < 0 || snapshot.CupoDisponible < 0
+                || snapshot.FechaDesembolso == default || qr != snapshot.IdVenta.HasValue)
+                throw new InvalidOperationException();
+            var u = await db.CarteraUtilizaciones.AsNoTracking().SingleOrDefaultAsync(x => x.IdUtilizacion == snapshot.IdUtilizacion
+                && x.IdUsuario == usuario && x.TipoUtilizacion == (qr ? "COMPRA_COMERCIO" : "AVANCE_WALLET"));
+            if (u is null || u.ValorCapital <= 0 || u.TotalCuotas <= 0 || !u.FechaDesembolso.HasValue
+                || !await (from w in db.Wallets.AsNoTracking() join actor in db.Usuarios.AsNoTracking() on w.IdPersona equals (long?)actor.IdPersona
+                           where actor.IdUsuario == usuario && w.IdWallet == u.IdWallet && w.TipoWallet == "PERSONA" select w.IdWallet).AnyAsync())
+                throw new InvalidOperationException();
+            var cuotas = await db.CarteraCuotas.AsNoTracking().Where(c => c.IdUtilizacion == u.IdUtilizacion)
+                .OrderBy(c => c.NumeroCuota).Select(c => new CuotaSimuladaDto(c.NumeroCuota, c.FechaVencimiento.ToString("yyyy-MM-dd"),
+                    c.ValorCapital, c.ValorInteres, c.ValorAval, c.ValorAdmin, c.ValorIva, c.ValorTotal,
+                    c.SaldoCapitalAntes, c.SaldoCapitalDespues)).ToListAsync();
+            if (cuotas.Count != u.TotalCuotas || !cuotas.Select(c => c.NumeroCuota).SequenceEqual(Enumerable.Range(1, u.TotalCuotas))
+                || cuotas.Sum(c => c.ValorTotal) != u.ValorTotalPagar)
+                throw new InvalidOperationException();
+            VentaQr? venta = null;
+            byte[] hash;
+            if (qr)
+            {
+                venta = await db.VentasQr.AsNoTracking().SingleOrDefaultAsync(v => v.IdVentaQr == snapshot.IdVenta
+                    && v.IdVentaQr == u.IdVentaQr && v.IdWalletUsuario == u.IdWallet && v.IdTransaccionLedger == snapshot.IdLedger
+                    && v.ValorBruto == u.ValorCapital);
+                if (venta is null || snapshot.CupoUsado < u.ValorCapital || string.IsNullOrWhiteSpace(venta.Referencia))
+                    throw new InvalidOperationException();
+                hash = IdempotencyHashHelper.ComputeCompraQrCupoHash(usuario, venta.Referencia, u.ValorCapital, u.PlazoMeses, u.Frecuencia);
+            }
+            else
+            {
+                hash = IdempotencyHashHelper.ComputeAvanceWalletHash(usuario, u.TipoUtilizacion, u.ValorCapital, u.PlazoMeses, u.Frecuencia);
+                if (!await db.WalletMovimientos.AsNoTracking().AnyAsync(m => m.IdWallet == u.IdWallet && m.IdTransaccionLedger == snapshot.IdLedger
+                    && m.TipoMovimiento == "CARTERA_AVANCE_WALLET" && m.Naturaleza == "C" && m.Valor == u.ValorCapital
+                    && m.CreadoPor == usuario && m.Estado == "APLICADO" && m.SaldoDespues == snapshot.SaldoWallet))
+                    throw new InvalidOperationException();
+            }
+            if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(hash, row.RequestHash)
+                || !await db.LedgerTransacciones.AsNoTracking().AnyAsync(t => t.IdTransaccionLedger == snapshot.IdLedger && t.CreadoPor == usuario
+                    && t.TipoTransaccion == (qr ? "COMPRA_QR_CUPO_ORDINARIO" : "CARTERA_AVANCE_WALLET_DESEMBOLSO")
+                    && t.ReferenciaTipo == (qr ? "ventas_qr" : "cartera_utilizaciones")
+                    && t.ReferenciaId == (qr ? snapshot.IdVenta : snapshot.IdUtilizacion) && t.ValorTotal == u.ValorCapital && t.Estado == "REGISTRADA"))
+                throw new InvalidOperationException();
+            var asientos = await db.LedgerMovimientos.AsNoTracking().Where(m => m.IdTransaccionLedger == snapshot.IdLedger).ToListAsync();
+            if (asientos.Any(m => m.Valor <= 0 || m.Naturaleza is not ("D" or "C"))
+                || asientos.Where(m => m.Naturaleza == "D").Sum(m => m.Valor) != u.ValorCapital
+                || asientos.Where(m => m.Naturaleza == "C").Sum(m => m.Valor) != u.ValorCapital)
+                throw new InvalidOperationException();
+            if (legado is not null)
+            {
+                var esperado = new ConfirmacionUtilizacionDto(u.IdUtilizacion, "AVANCE_WALLET", u.ValorCapital, "DESEMBOLSADO",
+                    snapshot.FechaDesembolso, snapshot.SaldoWallet, snapshot.CupoDisponible, cuotas);
+                if ((legado with { Cuotas = cuotas }) != esperado || !legado.Cuotas.SequenceEqual(cuotas)) throw new InvalidOperationException();
+            }
+            return new(u, snapshot, cuotas, venta);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or ArgumentException)
+        { throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante. Conserva la misma solicitud."); }
     }
 
     // ── Originación de cupo — creación segura de la solicitud (PRE-CALL) ─

@@ -13,4 +13,6 @@ public static class IdempotencyEndpoints
     public const string LibranzaAnticipoDesembolso = "libranza.anticipo_desembolso";
     public const string BrebRetiroReal = "breb.retiro_real";
     public const string CarteraPagoCuotaWallet = "cartera.pago_cuota_wallet";
+    public const string CarteraCompraQrCupo = "cartera.compra_qr_cupo";
+    public const string WalletRecargaEfectivoComercio = "wallets.recarga_efectivo_comercio";
 }

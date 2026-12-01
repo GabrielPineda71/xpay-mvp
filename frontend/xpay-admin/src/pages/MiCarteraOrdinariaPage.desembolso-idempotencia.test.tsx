@@ -1,5 +1,5 @@
 // XPAY-712 - AVANCE_WALLET: Idempotency-Key por intencion, casilla de
-// confirmacion y sin PIN falso. A traves del componente, sin exportar internals.
+// confirmacion, PIN real y journal durable por actor. A traves del componente, sin exportar internals.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -15,7 +15,8 @@ vi.mock('../api/client.ts', async () => {
 
 const BASE = '/api/cartera-ordinaria';
 const URL_CONFIRMAR = `${BASE}/confirmar-avance-wallet`;
-const STORAGE = 'xpay_avance_wallet_idempotency';
+const ACTOR = { idUsuario: 31, idPersona: 41, token: 'token-sintetico-avance' };
+const STORAGE = 'xpay_operacion_pendiente:v1:31:41:' + encodeURIComponent(URL_CONFIRMAR);
 
 let confirmar: () => Promise<unknown>;
 
@@ -28,7 +29,8 @@ const okConfirmacion = () => Promise.resolve({
 beforeEach(() => {
   mockGet.mockReset();
   mockPost.mockReset();
-  sessionStorage.clear();
+  sessionStorage.clear(); localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify(ACTOR)); localStorage.setItem('xpay_token', ACTOR.token);
   confirmar = okConfirmacion;
   mockGet.mockImplementation((url: string) => {
     if (url === `${BASE}/mi-cupo`) return Promise.resolve({
@@ -65,6 +67,7 @@ async function simularDesembolso(monto = '100000', plazo = '1') {
 
 async function confirmarDesembolso() {
   fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
   fireEvent.click(screen.getByRole('button', { name: 'Desembolsar a Wallet' }));
   await waitFor(() => {
     const c = screen.queryByRole('checkbox') as HTMLInputElement | null;
@@ -74,7 +77,7 @@ async function confirmarDesembolso() {
 
 const llamadasConfirmar = () => mockPost.mock.calls.filter(c => c[0] === URL_CONFIRMAR);
 const keyDe = (i: number) => llamadasConfirmar()[i][2]['Idempotency-Key'] as string;
-const guardada = () => JSON.parse(sessionStorage.getItem(STORAGE) ?? 'null');
+const guardada = () => JSON.parse(localStorage.getItem(STORAGE) ?? 'null');
 
 describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
   it('I: misma intencion tras error incierto reutiliza la key', async () => {
@@ -88,7 +91,7 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     expect(keyDe(1)).toBe(keyDe(0));
   });
 
-  it('J: desmontar y remontar con sessionStorage conserva la key', async () => {
+  it('J: desmontar y remontar con localStorage conserva la key', async () => {
     confirmar = () => Promise.reject(new HttpUncertainError('timeout'));
     const primera = renderPage();
     await simularDesembolso();
@@ -103,7 +106,7 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     expect(keyDe(1)).toBe(keyDe(0));
   });
 
-  it('K: intencion distinta genera key nueva', async () => {
+  it('K: intencion distinta queda bloqueada mientras hay un desembolso pendiente', async () => {
     confirmar = () => Promise.reject(new HttpUncertainError('timeout'));
     renderPage();
     await simularDesembolso('100000');
@@ -111,8 +114,9 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     await simularDesembolso('200000');
     await confirmarDesembolso();
 
-    expect(llamadasConfirmar()).toHaveLength(2);
-    expect(keyDe(1)).not.toBe(keyDe(0));
+    expect(llamadasConfirmar()).toHaveLength(1);
+    expect(guardada().key).toBe(keyDe(0));
+    expect(screen.getByText('Hay una operación pendiente. Revisa su estado antes de cambiar los datos.')).toBeInTheDocument();
   });
 
   it('L: POST lleva Idempotency-Key y el body esperado', async () => {
@@ -122,7 +126,7 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
 
     const [url, body, headers] = llamadasConfirmar()[0];
     expect(url).toBe(URL_CONFIRMAR);
-    expect(body).toEqual({ tipoUtilizacion: 'AVANCE_WALLET', valorCapital: 100000, plazoMeses: 1, frecuencia: 'MENSUAL' });
+    expect(body).toEqual({ tipoUtilizacion: 'AVANCE_WALLET', valorCapital: 100000, plazoMeses: 1, frecuencia: 'MENSUAL', pin: '258014' });
     expect(headers['Idempotency-Key']).toMatch(/^[0-9a-f-]{36}$/);
   });
 
@@ -133,7 +137,7 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     await confirmarDesembolso();
 
     expect(await screen.findByText(/Desembolso confirmado #77/)).toBeInTheDocument();
-    expect(sessionStorage.getItem(STORAGE)).toBeNull();
+    expect(localStorage.getItem(STORAGE)).toBeNull();
   });
 
   it.each([
@@ -146,7 +150,8 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     await simularDesembolso();
     await confirmarDesembolso();
 
-    expect(guardada()).toEqual({ key: keyDe(0), intencion: 'AVANCE_WALLET|100000.00|1|MENSUAL' });
+    expect(guardada()).toEqual(expect.objectContaining({ key: keyDe(0), importe: 100000, actor: '31:41', ruta: URL_CONFIRMAR }));
+    expect(localStorage.getItem(STORAGE)).not.toContain('258014');
   });
 
   it('O: sin la casilla no se puede confirmar', async () => {
@@ -166,24 +171,28 @@ describe('MiCarteraOrdinariaPage - desembolso AVANCE_WALLET', () => {
     renderPage();
     await simularDesembolso();
     fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
     const btn = screen.getByRole('button', { name: 'Desembolsar a Wallet' });
     fireEvent.click(btn);
     fireEvent.click(btn);
     fireEvent.click(screen.getByRole('button', { name: 'Desembolsando…' }));
 
-    expect(llamadasConfirmar()).toHaveLength(1);
+    await waitFor(() => expect(llamadasConfirmar()).toHaveLength(1));
     resolver(await okConfirmacion());
     expect(await screen.findByText(/Desembolso confirmado #77/)).toBeInTheDocument();
   });
 
-  it('Q: AVANCE_WALLET no pide PIN y muestra la nota factual', async () => {
-    const { container } = renderPage();
-    await simularDesembolso();
-
-    expect(screen.getByText('Esta confirmación no solicita un PIN adicional.')).toBeInTheDocument();
-    expect(screen.queryByPlaceholderText('·······')).toBeNull();
-    expect(container.querySelector('input[type="password"]')).toBeNull();
-    expect(screen.queryByLabelText(/PIN/i)).toBeNull();
+  it('Q: AVANCE_WALLET exige PIN6 además de la casilla y no lo persiste', async () => {
+    renderPage(); await simularDesembolso();
+    const pin = screen.getByLabelText(/PIN transaccional/);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.getByRole('button', { name: 'Desembolsar a Wallet' })).toBeDisabled();
+    fireEvent.change(pin, { target: { value: '25801' } });
+    expect(screen.getByRole('button', { name: 'Desembolsar a Wallet' })).toBeDisabled();
+    expect(llamadasConfirmar()).toHaveLength(0);
+    fireEvent.change(pin, { target: { value: '258014' } });
+    expect(screen.getByRole('button', { name: 'Desembolsar a Wallet' })).toBeEnabled();
+    expect(localStorage.getItem(STORAGE)).toBeNull();
   });
 
   it('R: nueva simulacion y cambio de modo resetean la casilla', async () => {

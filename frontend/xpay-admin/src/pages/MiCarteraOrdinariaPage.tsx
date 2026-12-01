@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { get, post, ApiError } from '../api/client.ts';
-import { actorSesionFinanciero, prepararIntencion, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
+import { actorSesionFinanciero, prepararIntencion, migrarAvanceLegado, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
   type IntentoFinanciero, type IntencionFinanciera, type ActorFinanciero } from '../utils/intencionFinanciera.ts';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
 import { SolicitarCupoPanel } from '../components/cartera/SolicitarCupoPanel.tsx';
@@ -136,36 +136,6 @@ const fmt = (v: number) =>
   new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(v);
 const fmtPct = (v: number) => `${v}%`;
 
-// XPAY-712 - Idempotency-Key por intencion de desembolso.
-const AVANCE_IDEM_STORAGE = 'xpay_avance_wallet_idempotency';
-
-function claveAvance(intencion: string): string {
-  try {
-    const raw = sessionStorage.getItem(AVANCE_IDEM_STORAGE);
-    const guardada = raw ? JSON.parse(raw) : null;
-    if (guardada && guardada.intencion === intencion && guardada.key) {
-      return guardada.key;
-    }
-  } catch {
-    // sin storage o valor corrupto: se genera una clave nueva
-  }
-  const key = crypto.randomUUID();
-  try {
-    sessionStorage.setItem(AVANCE_IDEM_STORAGE, JSON.stringify({ key, intencion }));
-  } catch {
-    // sin storage: la clave vale solo para esta ejecucion
-  }
-  return key;
-}
-
-function olvidarClaveAvance(): void {
-  try {
-    sessionStorage.removeItem(AVANCE_IDEM_STORAGE);
-  } catch {
-    // sin storage
-  }
-}
-
 type ModoSimulador = 'compra' | 'desembolso';
 
 export function MiCarteraOrdinariaPage() {
@@ -204,6 +174,31 @@ export function MiCarteraOrdinariaPage() {
   const [confirmError, setConfirmError] = useState('');
   const [confirmResult, setConfirmResult] = useState<ConfirmacionResult | null>(null);
   const [confirmAcepta, setConfirmAcepta] = useState(false);
+  const [confirmPin, setConfirmPin] = useState('');
+  const avanceEnCurso = useRef(false);
+  const [avancePendiente, setAvancePendiente] = useState<IntencionFinanciera | null>(() => {
+    try { return intencionPendiente(actorSesionFinanciero(), '/api/cartera-ordinaria/confirmar-avance-wallet'); }
+    catch { return null; }
+  });
+  const [avanceRecuperado, setAvanceRecuperado] = useState<ConfirmacionResult | null>(null);
+  const [avanceRecuperacionError, setAvanceRecuperacionError] = useState('');
+  const [avanceListo, setAvanceListo] = useState(false);
+  const [avanceMigracionError, setAvanceMigracionError] = useState('');
+
+  useEffect(() => {
+    let vigente = true;
+    void (async () => {
+      try {
+        const actor = pagoActor.current ?? actorSesionFinanciero();
+        const pendiente = await migrarAvanceLegado(actor);
+        if (vigente) { setAvancePendiente(pendiente); setAvanceListo(true); }
+      } catch (err) {
+        if (vigente) setAvanceMigracionError(err instanceof Error ? err.message
+          : 'No pudimos recuperar un desembolso anterior. Contacta a XPAY antes de solicitar otro.');
+      }
+    })();
+    return () => { vigente = false; };
+  }, []);
 
   // Mis créditos / pago manual de cuotas
   const [creditos, setCreditos]           = useState<MiCredito[]>([]);
@@ -340,45 +335,51 @@ export function MiCarteraOrdinariaPage() {
   };
 
   const confirmarAvanceWallet = async () => {
-    if (!sim) return;
-    if (!confirmAcepta) {
-      setConfirmError('Marca la casilla de confirmación para continuar con el desembolso.');
-      return;
-    }
+    if (!sim || avanceEnCurso.current || !avanceListo) return;
+    if (!confirmAcepta) { setConfirmError('Marca la casilla de confirmación para continuar con el desembolso.'); return; }
+    if (!esPinValido(confirmPin)) { setConfirmError(MENSAJE_FORMATO_PIN); return; }
+    let intento: IntentoFinanciero | null = null;
+    avanceEnCurso.current = true;
     setConfirmBusy(true); setConfirmError(''); setConfirmResult(null);
     try {
-      // Usa los valores congelados de la simulación mostrada, no el estado
-      // vivo de los inputs — evita confirmar un monto/plazo distinto al
-      // que el usuario efectivamente vio y aprobó en pantalla.
-      // XPAY-712 - misma intencion => misma Idempotency-Key.
-      const intencion = [
-        sim.tipoUtilizacion.trim().toUpperCase(),
-        sim.valorCapital.toFixed(2),
-        sim.plazoMeses,
-        sim.frecuencia.trim().toUpperCase(),
-      ].join('|');
-      const key = claveAvance(intencion);
-      const result = await post<ConfirmacionResult>(
-        '/api/cartera-ordinaria/confirmar-avance-wallet',
-        {
-          tipoUtilizacion: sim.tipoUtilizacion,
-          valorCapital:    sim.valorCapital,
-          plazoMeses:      sim.plazoMeses,
-          frecuencia:      sim.frecuencia,
-        },
-        { 'Idempotency-Key': key },
-      );
-      // Exito inequivoco (200, incluido replay): recien aqui se descarta.
-      olvidarClaveAvance();
-      setConfirmResult(result);
-      setCupo(prev => prev ? {
-        ...prev,
-        cupoUsado:      prev.cupoAprobado - result.nuevoCupoDisponible,
-        cupoDisponible: result.nuevoCupoDisponible,
-      } : prev);
+      if (!pagoActor.current) throw new Error('Vuelve a ingresar antes de confirmar el desembolso.');
+      // Confirma los valores congelados que el usuario vio, sin persistir el PIN.
+      const datos = { tipoUtilizacion: sim.tipoUtilizacion, valorCapital: sim.valorCapital,
+        plazoMeses: sim.plazoMeses, frecuencia: sim.frecuencia };
+      intento = await prepararIntencion(pagoActor.current, '/api/cartera-ordinaria/confirmar-avance-wallet', datos);
+      setAvancePendiente(intento.intencion);
+      const result = await post<ConfirmacionResult>('/api/cartera-ordinaria/confirmar-avance-wallet',
+        { ...datos, pin: confirmPin }, cabecerasFinancieras(pagoActor.current, intento.intencion));
+      if (!Number.isSafeInteger(result.idUtilizacion) || result.idUtilizacion <= 0 || result.valorCapital !== intento.intencion.importe)
+        throw new Error('No pudimos confirmar el desembolso. Consulta la operación pendiente antes de repetirla.');
+      finalizarIntencion(pagoActor.current, intento.intencion); setAvancePendiente(null);
+      setConfirmResult(result); cargarCupo(); cargarCreditos();
     } catch (e: unknown) {
+      if (pagoActor.current) {
+        try { setAvancePendiente(intencionPendiente(pagoActor.current, '/api/cartera-ordinaria/confirmar-avance-wallet')); }
+        catch { /* La preparación ya impide enviar con sesión o journal inválidos. */ }
+      }
+      if (intento && !intento.recuperado && e instanceof ApiError && [400, 403, 404, 422, 423, 428].includes(e.status) && pagoActor.current) {
+        try { finalizarIntencion(pagoActor.current, intento.intencion); setAvancePendiente(null); } catch { /* conservar */ }
+      }
       setConfirmError(e instanceof Error ? e.message : 'Error al confirmar el desembolso');
-    } finally { setConfirmBusy(false); setConfirmAcepta(false); }
+    } finally { avanceEnCurso.current = false; setConfirmBusy(false); setConfirmAcepta(false); setConfirmPin(''); }
+  };
+
+  const recuperarAvance = async () => {
+    if (!pagoActor.current || !avancePendiente || avanceEnCurso.current) return;
+    avanceEnCurso.current = true; setConfirmBusy(true); setAvanceRecuperacionError('');
+    try {
+      const r = await get<{ success: boolean; data: ConfirmacionResult }>(`/api/cartera-ordinaria/avances/intentos/${avancePendiente.key}`);
+      if (!r.success || !Number.isSafeInteger(r.data?.idUtilizacion) || r.data.idUtilizacion <= 0 || r.data.valorCapital !== avancePendiente.importe)
+        throw new Error('No pudimos confirmar el desembolso pendiente.');
+      finalizarIntencion(pagoActor.current, avancePendiente); setAvancePendiente(null); setAvanceRecuperado(r.data);
+      setSim(null); setConfirmPin(''); setConfirmAcepta(false); cargarCupo(); cargarCreditos();
+    } catch (err) {
+      setAvanceRecuperacionError(err instanceof ApiError && err.status === 404
+        ? 'Aún no hay un resultado confirmado. Consulta de nuevo o confirma el mismo monto, plazo y frecuencia. Si no los recuerdas, contacta a XPAY.'
+        : 'No pudimos consultar el desembolso. Conservamos la operación pendiente; no confirmes uno diferente.');
+    } finally { avanceEnCurso.current = false; setConfirmBusy(false); }
   };
 
   // Derivar tipo de utilización según modo
@@ -389,11 +390,12 @@ export function MiCarteraOrdinariaPage() {
   const superaCupo     = cupo && montoNum > cupoDisponible;
 
   const simular = async () => {
+    if (avanceEnCurso.current) return;
     if (!monto || montoNum <= 0) { setSimError('Ingresa un monto válido'); return; }
     if (!cupo)                   { setSimError('No tienes cupo activo'); return; }
     if (superaCupo)              { setSimError(`El valor supera tu cupo disponible (${fmt(cupoDisponible)})`); return; }
     setSimBusy(true); setSimError(''); setSim(null); setShowCuotas(false);
-    setConfirmResult(null); setConfirmError(''); setConfirmAcepta(false);
+    setConfirmResult(null); setConfirmError(''); setConfirmAcepta(false); setConfirmPin(''); setAvanceRecuperado(null);
     try {
       const result = await post<SimulacionResult>('/api/cartera-ordinaria/simular', {
         tipoUtilizacion,
@@ -408,6 +410,7 @@ export function MiCarteraOrdinariaPage() {
   };
 
   const cambiarModo = (nuevoModo: ModoSimulador) => {
+    if (avanceEnCurso.current) return;
     setModo(nuevoModo);
     setTipo(nuevoModo === 'desembolso' ? 'AVANCE_WALLET' : 'COMPRA_COMERCIO');
     setSim(null);
@@ -415,7 +418,7 @@ export function MiCarteraOrdinariaPage() {
     setShowCuotas(false);
     setConfirmResult(null);
     setConfirmError('');
-    setConfirmAcepta(false);
+    setConfirmAcepta(false); setConfirmPin(''); setAvanceRecuperado(null);
     if (nuevoModo === 'compra') setMonto(qpValor);
     else setMonto('');
   };
@@ -429,6 +432,13 @@ export function MiCarteraOrdinariaPage() {
       </Link>
 
       <h2 className="cartera-page-title">Mi Cartera Ordinaria</h2>
+      {avanceMigracionError && <p role="alert">{avanceMigracionError}</p>}
+      {avancePendiente && <section className="cartera-solicitud" aria-label="Desembolso pendiente">
+        <p>Hay un desembolso pendiente de confirmar. Consulta su resultado antes de solicitar otro.</p>
+        <button type="button" disabled={confirmBusy} onClick={() => void recuperarAvance()}>Consultar desembolso pendiente</button>
+        {avanceRecuperacionError && <p role="alert">{avanceRecuperacionError}</p>}
+      </section>}
+      {avanceRecuperado && <p role="status">Desembolso confirmado #{avanceRecuperado.idUtilizacion} · {fmt(avanceRecuperado.valorCapital)}</p>}
       {pagoPendiente && <section className="cartera-solicitud" aria-label="Pago pendiente">
         <p>Hay un pago pendiente de confirmar. Consulta su resultado antes de hacer otro pago.</p>
         <button type="button" disabled={pagoBusy} onClick={() => void recuperarPago()}>Consultar pago pendiente</button>
@@ -620,15 +630,17 @@ export function MiCarteraOrdinariaPage() {
                   />
                   <span>Confirmo que quiero desembolsar {fmt(sim.valorCapital)} a mi Wallet.</span>
                 </label>
-                <p style={{ fontSize: 11, color: '#666', margin: '0 0 0.75rem' }}>
-                  Esta confirmación no solicita un PIN adicional.
-                </p>
-                <button onClick={confirmarAvanceWallet} disabled={confirmBusy || !confirmAcepta}
+                <label className="cartera-field" style={{ marginBottom: '0.75rem' }}>
+                  PIN transaccional ({LONGITUD_PIN} dígitos)
+                  <input type="password" inputMode="numeric" autoComplete="off" value={confirmPin}
+                    disabled={confirmBusy} onChange={e => setConfirmPin(soloDigitosPin(e.target.value))} />
+                </label>
+                <button onClick={confirmarAvanceWallet} disabled={!avanceListo || confirmBusy || !confirmAcepta || !esPinValido(confirmPin)}
                   style={{
                     padding: '8px 24px',
-                    background: confirmBusy || !confirmAcepta ? '#ccc' : '#388e3c',
+                    background: !avanceListo || confirmBusy || !confirmAcepta || !esPinValido(confirmPin) ? '#ccc' : '#388e3c',
                     color: '#fff', border: 'none', borderRadius: 4,
-                    cursor: confirmBusy || !confirmAcepta ? 'not-allowed' : 'pointer', marginBottom: '0.75rem', fontSize: 14,
+                    cursor: !avanceListo || confirmBusy || !confirmAcepta || !esPinValido(confirmPin) ? 'not-allowed' : 'pointer', marginBottom: '0.75rem', fontSize: 14,
                   }}>
                   {confirmBusy ? 'Desembolsando…' : 'Desembolsar a Wallet'}
                 </button>

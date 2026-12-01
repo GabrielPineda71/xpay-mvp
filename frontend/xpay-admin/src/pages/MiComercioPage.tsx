@@ -1,7 +1,9 @@
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { useAuth } from '../auth/AuthContext.tsx';
-import { get, post } from '../api/client.ts';
+import { get, post, ApiError } from '../api/client.ts';
+import { actorFinanciero, prepararIntencion, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
+  type IntencionFinanciera, type IntentoFinanciero } from '../utils/intencionFinanciera.ts';
 import { fmtMoney, fmtDate } from '../utils.ts';
 import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
@@ -296,6 +298,11 @@ export function MiComercioPage() {
   const [rcMsg,          setRcMsg]          = useState<Msg | null>(null);
   const [rcResultado,    setRcResultado]    = useState<RecargaWalletResult | null>(null);
   const [rcRecargas,     setRcRecargas]     = useState<RecargaResumen[]>([]);
+  const rcEnCurso = useRef(false);
+  const [rcPendiente, setRcPendiente] = useState<IntencionFinanciera | null>(() => {
+    try { return user ? intencionPendiente(user, '/api/comercio/wallet-recargas') : null; } catch { return null; }
+  });
+  const [rcRecuperacionError, setRcRecuperacionError] = useState('');
 
   // ── Cierre Diario de Comercio ───────────────────────────────────────────
   // Fecha operativa Colombia (America/Bogota) — NO usar new Date().toISOString()
@@ -521,6 +528,7 @@ export function MiComercioPage() {
   }
 
   function seleccionarUsuarioRecarga(u: BuscarUsuarioWalletResult) {
+    if (rcEnCurso.current) return;
     setRcSeleccionado(u);
     setRcResultados([]);
     setRcQuery('');
@@ -532,6 +540,7 @@ export function MiComercioPage() {
   }
 
   function cancelarRecarga() {
+    if (rcEnCurso.current) return;
     setRcSeleccionado(null);
     setRcValor('');
     setRcPin('');
@@ -541,27 +550,59 @@ export function MiComercioPage() {
   }
 
   async function handleConfirmarRecarga() {
-    if (!rcSeleccionado) return;
+    if (!rcSeleccionado || !user || rcEnCurso.current) return;
     const valorNum = Number(rcValor) || 0;
     if (valorNum < 1000) { setRcMsg({ ok: false, text: 'El valor mínimo de recarga es $1.000.' }); return; }
     if (valorNum > 2000000) { setRcMsg({ ok: false, text: 'El valor máximo por operación es $2.000.000.' }); return; }
     if (!esPinValido(rcPin)) { setRcMsg({ ok: false, text: MENSAJE_FORMATO_PIN }); return; }
 
-    setRcBusy(true); setRcMsg(null);
+    let intento: IntentoFinanciero | null = null;
+    rcEnCurso.current = true; setRcBusy(true); setRcMsg(null);
     try {
+      const datos = { idUsuarioWallet: rcSeleccionado.idUsuario, valor: valorNum, observaciones: rcObservaciones.trim() || null };
+      intento = await prepararIntencion(user, '/api/comercio/wallet-recargas', datos);
+      setRcPendiente(intento.intencion);
       const r = await post<{ success: boolean; data?: RecargaWalletResult; message?: string }>(
         '/api/comercio/wallet-recargas',
-        { idUsuarioWallet: rcSeleccionado.idUsuario, valor: valorNum, pin: rcPin, observaciones: rcObservaciones.trim() || null },
+        { ...datos, pin: rcPin }, cabecerasFinancieras(user, intento.intencion),
       );
+      actorFinanciero(user);
       if (r.success && r.data) {
+        if (!Number.isSafeInteger(r.data.idRecarga) || r.data.idRecarga <= 0 || r.data.valor !== valorNum
+          || r.data.idUsuarioWallet !== rcSeleccionado.idUsuario || r.data.idUsuarioCajero !== user.idUsuario)
+          throw new Error('No pudimos confirmar el comprobante. Consulta la recarga pendiente antes de repetirla.');
+        finalizarIntencion(user, intento.intencion); setRcPendiente(null); setRcRecuperacionError('');
         setRcResultado(r.data);
         void cargarMisRecargas();
       } else {
         setRcMsg({ ok: false, text: r.message ?? 'Error procesando la recarga.' });
       }
     } catch (err) {
+      try { actorFinanciero(user); } catch (sesion) { setRcMsg({ ok: false, text: (sesion as Error).message }); return; }
+      try { setRcPendiente(intencionPendiente(user, '/api/comercio/wallet-recargas')); } catch { /* conservar */ }
+      if (intento && !intento.recuperado && err instanceof ApiError && [400, 403, 404, 422, 423, 428].includes(err.status)) {
+        finalizarIntencion(user, intento.intencion); setRcPendiente(null);
+      }
       setRcMsg({ ok: false, text: (err as Error).message || 'Error procesando la recarga.' });
-    } finally { setRcBusy(false); setRcPin(''); }
+    } finally { rcEnCurso.current = false; setRcBusy(false); setRcPin(''); }
+  }
+
+  async function recuperarRecarga() {
+    if (!user || !rcPendiente || rcEnCurso.current) return;
+    rcEnCurso.current = true; setRcBusy(true); setRcRecuperacionError('');
+    try {
+      const r = await get<{ success: boolean; data: RecargaWalletResult }>(`/api/comercio/wallet-recargas/intentos/${rcPendiente.key}`);
+      actorFinanciero(user);
+      if (!r.success || !Number.isSafeInteger(r.data?.idRecarga) || r.data.idRecarga <= 0
+        || r.data.valor !== rcPendiente.importe || r.data.idUsuarioCajero !== user.idUsuario)
+        throw new Error('No pudimos confirmar el comprobante de recarga.');
+      finalizarIntencion(user, rcPendiente); setRcPendiente(null); setRcResultado(r.data); setRcSeleccionado(null);
+      setRcPin(''); setRcMsg(null); void cargarMisRecargas();
+    } catch (err) {
+      setRcRecuperacionError(err instanceof ApiError && err.status === 404
+        ? 'Aún no hay un resultado confirmado. Consulta de nuevo o confirma la misma recarga con los mismos datos. Si no los recuerdas, contacta a XPAY.'
+        : 'No pudimos consultar la recarga. Conservamos la operación pendiente; no registres otra por el mismo efectivo.');
+    } finally { rcEnCurso.current = false; setRcBusy(false); }
   }
 
   if (!user) {
@@ -1189,8 +1230,13 @@ export function MiComercioPage() {
             Recibe efectivo del usuario y recarga su Wallet XPAY. El efectivo queda en poder del
             comercio como recaudo pendiente — no se registra como dinero recibido por XPAY todavía.
           </p>
+          {rcPendiente && <section className="breb-status-card" aria-label="Recarga pendiente">
+            <p>Hay una recarga pendiente de confirmar. Consulta su resultado antes de registrar otra por el mismo efectivo.</p>
+            <button type="button" className="btn-secondary" disabled={rcBusy} onClick={() => void recuperarRecarga()}>Consultar recarga pendiente</button>
+            {rcRecuperacionError && <p role="alert">{rcRecuperacionError}</p>}
+          </section>}
 
-          {!rcSeleccionado ? (
+          {!rcSeleccionado && !rcResultado ? (
             <>
               <form
                 onSubmit={e => void handleBuscarUsuario(e)}
@@ -1254,7 +1300,7 @@ export function MiComercioPage() {
               <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.9rem' }}>Recarga confirmada #{rcResultado.idRecarga}</h4>
               <table style={{ width: '100%', fontSize: '0.85rem' }}>
                 <tbody>
-                  <tr><td>Cliente</td><td style={{ textAlign: 'right' }}>{rcSeleccionado.nombreUsuario} ({rcSeleccionado.documento})</td></tr>
+                  <tr><td>Cliente</td><td style={{ textAlign: 'right' }}>{rcSeleccionado ? `${rcSeleccionado.nombreUsuario} (${rcSeleccionado.documento})` : `Wallet #${rcResultado.idWallet}`}</td></tr>
                   <tr><td>Valor recargado</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fmtMoney(rcResultado.valor)}</td></tr>
                   {rcResultado.saldoWalletAntes != null && (
                     <tr><td>Saldo antes</td><td style={{ textAlign: 'right' }}>{fmtMoney(rcResultado.saldoWalletAntes)}</td></tr>
@@ -1272,7 +1318,7 @@ export function MiComercioPage() {
                 Nueva recarga
               </button>
             </div>
-          ) : (
+          ) : rcSeleccionado ? (
             <div className="breb-status-card" style={{ maxWidth: 420 }}>
               <p style={{ fontSize: '0.85rem', margin: '0 0 0.5rem' }}>
                 <strong>{rcSeleccionado.nombreUsuario}</strong> — {rcSeleccionado.nombreCompleto}
@@ -1280,11 +1326,10 @@ export function MiComercioPage() {
               </p>
               <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.82rem', marginBottom: '0.5rem' }}>
                 Valor recibido en efectivo (COP)
-                <input type="number" min={1000} max={2000000} value={rcValor} onChange={e => setRcValor(e.target.value)} placeholder="Ej: 100000" />
+                <input type="number" min={1000} max={2000000} value={rcValor} disabled={rcBusy} onChange={e => setRcValor(e.target.value)} placeholder="Ej: 100000" />
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.82rem', marginBottom: '0.5rem', maxWidth: 200 }}>
                 PIN transaccional ({LONGITUD_PIN} dígitos)
-                <SoloQa><span style={{ fontSize: 11, color: '#888', fontStyle: 'italic' }}> — QA/Demo: solo se valida formato</span></SoloQa>
                 <input
                   type="password"
                   inputMode="numeric"
@@ -1296,7 +1341,7 @@ export function MiComercioPage() {
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.82rem', marginBottom: '0.75rem' }}>
                 Observaciones (opcional)
-                <input type="text" value={rcObservaciones} onChange={e => setRcObservaciones(e.target.value)} placeholder="Ej: Recarga efectivo caja principal" />
+                <input type="text" value={rcObservaciones} disabled={rcBusy} onChange={e => setRcObservaciones(e.target.value)} placeholder="Ej: Recarga efectivo caja principal" />
               </label>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button
@@ -1306,13 +1351,13 @@ export function MiComercioPage() {
                 >
                   {rcBusy ? 'Procesando...' : 'Confirmar recarga'}
                 </button>
-                <button className="btn-secondary" onClick={cancelarRecarga}>Cancelar</button>
+                <button className="btn-secondary" disabled={rcBusy} onClick={cancelarRecarga}>Cancelar</button>
               </div>
               {rcMsg && (
                 <div className={rcMsg.ok ? 'success-msg' : 'error-msg'} style={{ marginTop: '0.5rem' }}>{rcMsg.text}</div>
               )}
             </div>
-          )}
+          ) : null}
 
           <div className="table-wrapper" style={{ marginTop: '1.25rem' }}>
             <div className="table-title">Mis recargas recientes ({rcRecargas.length})</div>

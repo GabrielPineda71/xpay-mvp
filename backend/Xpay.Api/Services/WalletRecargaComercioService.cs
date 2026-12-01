@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
@@ -91,14 +94,25 @@ public class WalletRecargaComercioService(
     }
 
     // ── Recarga de Wallet en efectivo (Fase 70.4-C: exige caja propia ABIERTA) ──
-    public async Task<RecargarWalletComercioResultDto> RecargarWalletAsync(RecargarWalletComercioRequest req, long idUsuarioCajero)
+    public async Task<IdempotentOperationResult<RecargarWalletComercioResultDto>> RecargarWalletAsync(
+        RecargarWalletComercioRequest req, long idUsuarioCajero, Guid idempotencyKey)
     {
-        if (!PinTransaccionalService.FormatoValido(req.Pin))
-            throw new ArgumentException($"El PIN debe tener exactamente {PinTransaccionalService.Longitud} dígitos numéricos.");
+        if (idempotencyKey == Guid.Empty) throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
         if (req.Valor < ValorMinimo)
             throw new ArgumentException($"El valor mínimo de recarga es {ValorMinimo:N0}");
         if (req.Valor > ValorMaximo)
             throw new ArgumentException($"El valor máximo de recarga por operación es {ValorMaximo:N0}");
+        var hash = IdempotencyHashHelper.ComputeRecargaEfectivoComercioHash(idUsuarioCajero, req.IdUsuarioWallet, req.Valor, req.Observaciones);
+        var pin = await VerificarPinAsync(idUsuarioCajero, req.Pin);
+        var anterior = await db.WalletIdempotencias.AsNoTracking().SingleOrDefaultAsync(i => i.IdUsuario == idUsuarioCajero
+            && i.Endpoint == IdempotencyEndpoints.WalletRecargaEfectivoComercio && i.IdempotencyKey == idempotencyKey);
+        if (anterior is not null)
+        {
+            if (!CryptographicOperations.FixedTimeEquals(hash, anterior.RequestHash))
+                throw new IdempotencyConflictException("La clave de idempotencia ya fue utilizada para una operación diferente.");
+            return new(await ObtenerIntentoPropioAsync(idUsuarioCajero, idempotencyKey)
+                ?? throw new IdempotencyUnavailableException("La recarga está en curso. Conserva la misma solicitud."), true);
+        }
 
         // Scope estricto (Fase 70.4-C) — mismo criterio que WalletCajaComercioService:
         // 0 scopes activos → 403; exactamente 1 → se resuelve; más de 1 →
@@ -159,13 +173,37 @@ public class WalletRecargaComercioService(
         // invoca después de que esta transacción ya terminó (rollback + dispose).
         await using (var tx = await db.Database.BeginTransactionAsync())
         {
+            var rolledBack = false;
             try
             {
+                var idem = IdempotencyStore.NuevaReserva(idUsuarioCajero, IdempotencyEndpoints.WalletRecargaEfectivoComercio, idempotencyKey, hash);
+                idem.FechaExpiracion = IdempotencyStore.ExpiracionFinanciera;
+                db.WalletIdempotencias.Add(idem);
+                try { await db.SaveChangesAsync(); }
+                catch (Exception ex) when (SqlExceptionHelper.IsUniqueViolation(ex))
+                {
+                    await tx.RollbackAsync(); rolledBack = true; db.ChangeTracker.Clear();
+                    _ = await IdempotencyStore.ResolverReplayAsync<ReciboEfectivo>(db, idUsuarioCajero,
+                        IdempotencyEndpoints.WalletRecargaEfectivoComercio, idempotencyKey, hash);
+                    return new(await ObtenerIntentoPropioAsync(idUsuarioCajero, idempotencyKey)
+                        ?? throw new IdempotencyUnavailableException("No pudimos recuperar la recarga. Conserva la misma solicitud."), true);
+                }
+                await BloquearPinAsync(idUsuarioCajero, pin);
+                var scopes = await db.ComercioUsuarios.FromSqlInterpolated($"SELECT * FROM comercio_usuarios WITH (UPDLOCK, HOLDLOCK) WHERE id_usuario = {idUsuarioCajero} AND estado = 'ACTIVO'")
+                    .AsNoTracking().ToListAsync();
+                if (scopes.Count != 1 || scopes[0].IdComercioAliado != cajeroScope.IdComercioAliado
+                    || scopes[0].IdComercioExistente != idComercio || scopes[0].IdEstablecimiento != idEstablecimiento
+                    || scopes[0].RolComercio != cajeroScope.RolComercio)
+                    throw new UnauthorizedAccessException("La autorización del cajero cambió. No se aplicó la recarga.");
                 var cajaLock = await db.WalletCajasComercio
                     .FromSqlInterpolated($"SELECT * FROM wallet_cajas_comercio WITH (UPDLOCK, ROWLOCK) WHERE id_caja = {idCaja}")
                     .FirstOrDefaultAsync()
                     ?? throw new CajaNoAbiertaException(
                         "No tienes una caja abierta para realizar recargas en efectivo. Abre tu caja antes de continuar.");
+                await db.Entry(cajaLock).ReloadAsync();
+                if (cajaLock.IdUsuarioCajero != idUsuarioCajero || cajaLock.IdComercio != idComercio
+                    || cajaLock.IdEstablecimiento != idEstablecimiento)
+                    throw new UnauthorizedAccessException("La caja no pertenece al cajero y sede de esta operación.");
 
                 if (WalletCajaComercioService.EstaVencida(cajaLock))
                 {
@@ -173,7 +211,7 @@ public class WalletRecargaComercioService(
                     // se libera esta transacción (nada que confirmar) para que
                     // AutoSanarAsync pueda abrir la suya propia más abajo — nunca
                     // se anida una transacción dentro de otra.
-                    await tx.RollbackAsync();
+                    await tx.RollbackAsync(); rolledBack = true;
                     cajaVencidaBajoLock = cajaLock;
                 }
                 else if (cajaLock.Estado != "ABIERTA")
@@ -196,6 +234,7 @@ public class WalletRecargaComercioService(
                         .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {wallet.IdWallet}")
                         .FirstOrDefaultAsync()
                         ?? throw new InvalidOperationException("La wallet destino no tiene registro de saldo.");
+                    await db.Entry(saldo).ReloadAsync();
 
                     var now = DateTime.UtcNow;
                     var saldoAntes = saldo.SaldoDisponible;
@@ -327,45 +366,27 @@ public class WalletRecargaComercioService(
                     });
                     await db.SaveChangesAsync();
 
-                    await tx.CommitAsync();
-
                     // CAJERO no puede ver saldo anterior/posterior del cliente — el comprobante
                     // y la respuesta se reducen a lo mínimo: operación, valor, referencia y fecha.
                     // La fecha/hora NO se embebe como texto formateado aquí — el frontend la
                     // muestra en hora Colombia a partir del campo estructurado FechaRecarga.
                     var esCajero = cajeroScope.RolComercio == "CAJERO";
-                    var comprobante = esCajero
-                        ? $"Recarga de {req.Valor:N0} a {usuarioDestino.NombreUsuario} (Wallet #{wallet.IdWallet}). " +
-                          $"Comercio #{idComercio}{(recarga.IdTienda.HasValue ? $", sede #{recarga.IdTienda}" : "")}, cajero #{idUsuarioCajero}. " +
-                          $"Recarga #{recarga.IdRecarga}."
-                        : $"Recarga de {req.Valor:N0} a {usuarioDestino.NombreUsuario} (Wallet #{wallet.IdWallet}). " +
-                          $"Saldo anterior: {saldoAntes:N0}. Saldo nuevo: {saldoDespues:N0}. " +
-                          $"Comercio #{idComercio}{(recarga.IdTienda.HasValue ? $", sede #{recarga.IdTienda}" : "")}, cajero #{idUsuarioCajero}. " +
-                          $"Recarga #{recarga.IdRecarga}.";
 
+                    var snapshot = new ReciboEfectivo(1, recarga.IdRecarga, esCajero, usuarioDestino.NombreUsuario, recarga.FechaRecarga);
+                    var json = JsonSerializer.Serialize(snapshot);
+                    if (json.Length > 1000) throw new InvalidOperationException("No pudimos conservar el comprobante de recarga.");
+                    resultado = ProyectarRecibo(recarga, snapshot, esCajero);
+                    IdempotencyStore.MarcarCompletada(idem, 200, recarga.IdRecarga, ledgerTx.IdTransaccionLedger, json);
+                    await db.SaveChangesAsync();
+                    await tx.CommitAsync();
                     logger.LogInformation(
                         "WALLET_RECARGA_EFECTIVO_COMERCIO: idRecarga={IdRecarga} idCaja={IdCaja} idComercio={IdComercio} idWallet={IdWallet} valor={Valor}",
                         recarga.IdRecarga, idCaja, idComercio, wallet.IdWallet, req.Valor);
-
-                    resultado = new RecargarWalletComercioResultDto(
-                        IdRecarga:           recarga.IdRecarga,
-                        IdTransaccionLedger: ledgerTx.IdTransaccionLedger,
-                        IdWallet:            wallet.IdWallet,
-                        IdUsuarioWallet:     req.IdUsuarioWallet,
-                        Valor:               req.Valor,
-                        SaldoWalletAntes:    esCajero ? null : saldoAntes,
-                        SaldoWalletDespues:  esCajero ? null : saldoDespues,
-                        IdComercio:          idComercio,
-                        IdTienda:            recarga.IdTienda,
-                        IdUsuarioCajero:     idUsuarioCajero,
-                        Estado:              recarga.Estado,
-                        FechaRecarga:        recarga.FechaRecarga,
-                        ComprobanteTexto:    comprobante);
                 }
             }
             catch
             {
-                await tx.RollbackAsync();
+                if (!rolledBack) await tx.RollbackAsync();
                 throw;
             }
         }
@@ -381,7 +402,89 @@ public class WalletRecargaComercioService(
                 "Tu caja venció — no puedes registrar más recargas.", cajaSaneadaDto);
         }
 
-        return resultado!;
+        return new(resultado!, false);
+    }
+
+    private sealed record ReciboEfectivo(int Version, long IdRecarga, bool OcultarSaldos, string NombreUsuarioWallet, DateTime FechaRecarga);
+    private sealed record PinValidado(long IdPin, string Hash, byte? Longitud)
+    { public override string ToString() => "PIN proof omitted"; }
+
+    private async Task<PinValidado> VerificarPinAsync(long uid, string? valor)
+    {
+        if (db.Database.CurrentTransaction is not null) throw new InvalidOperationException("El PIN requiere su propia confirmación.");
+        var before = await db.PinesTransaccionales.AsNoTracking().Where(p => p.IdUsuario == uid)
+            .Select(p => new PinValidado(p.IdPin, p.PinHash, p.LongitudPin)).SingleOrDefaultAsync();
+        var result = await new PinTransaccionalService(db).VerificarAsync(uid, valor);
+        if (result.Resultado != ResultadoPin.Correcto) throw new RecargaEfectivoPinException(result);
+        return before ?? throw new RecargaEfectivoPinException(new(ResultadoPin.CambiadoConcurrentemente));
+    }
+
+    private async Task BloquearPinAsync(long uid, PinValidado proof)
+    {
+        var pin = await db.PinesTransaccionales.FromSqlInterpolated($"SELECT * FROM pin_transaccional WITH (UPDLOCK, ROWLOCK) WHERE id_usuario = {uid}")
+            .AsNoTracking().SingleOrDefaultAsync();
+        if (pin is null || pin.Estado != EstadosPin.Activo) throw new RecargaEfectivoPinException(new(ResultadoPin.NoConfigurado));
+        if (pin.Bloqueado) throw new RecargaEfectivoPinException(new(ResultadoPin.Bloqueado));
+        if (pin.IdPin != proof.IdPin || pin.PinHash != proof.Hash || pin.LongitudPin != proof.Longitud)
+            throw new RecargaEfectivoPinException(new(ResultadoPin.CambiadoConcurrentemente));
+    }
+
+    // A receipt is read without another PIN or a requirement for today's
+    // caja to remain open. Its owner and current commercial scope still bind.
+    public async Task<RecargarWalletComercioResultDto?> ObtenerIntentoPropioAsync(long uid, Guid key)
+    {
+        if (key == Guid.Empty) return null;
+        var row = await db.WalletIdempotencias.AsNoTracking().SingleOrDefaultAsync(i => i.IdUsuario == uid
+            && i.Endpoint == IdempotencyEndpoints.WalletRecargaEfectivoComercio && i.IdempotencyKey == key);
+        if (row is null || row.Estado != "COMPLETADA") return null;
+        var current = await db.ComercioUsuarios.AsNoTracking().Where(c => c.IdUsuario == uid && c.Estado == "ACTIVO").Take(2).ToListAsync();
+        if (current.Count != 1 || current[0].RolComercio is not ("CAJERO" or "ADMIN_SEDE_COMERCIO")) throw new UnauthorizedAccessException();
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<ReciboEfectivo>(row.RespuestaDataJson ?? "null");
+            if (snapshot is null || snapshot.Version != 1 || snapshot.IdRecarga <= 0 || snapshot.IdRecarga != row.IdRecurso
+                || string.IsNullOrWhiteSpace(snapshot.NombreUsuarioWallet) || snapshot.NombreUsuarioWallet.Length > 100 || row.HttpStatus != 200
+                || snapshot.FechaRecarga == default || row.FechaCompletado is null || row.RequestHash.Length != 32)
+                throw new InvalidOperationException();
+            var r = await db.WalletRecargasComercio.AsNoTracking().SingleOrDefaultAsync(r => r.IdRecarga == snapshot.IdRecarga && r.IdUsuarioCajero == uid);
+            if (r is null || r.IdComercio != current[0].IdComercioExistente || r.IdTienda != current[0].IdEstablecimiento
+                || r.IdComercioAliado != current[0].IdComercioAliado || r.IdTransaccionLedger != row.IdTransaccionLedger
+                || r.IdTransaccionLedger is null || r.Estado is not ("APLICADA" or "LIQUIDADA") || r.MetodoRecaudo != "EFECTIVO"
+                || !r.PinValidadoQa || r.Valor <= 0 || r.SaldoWalletDespues != r.SaldoWalletAntes + r.Valor
+                || (r.FechaRecarga - snapshot.FechaRecarga).Duration() > TimeSpan.FromMilliseconds(1)
+                || !CryptographicOperations.FixedTimeEquals(row.RequestHash,
+                    IdempotencyHashHelper.ComputeRecargaEfectivoComercioHash(uid, r.IdUsuarioWallet, r.Valor, r.Observaciones)))
+                throw new InvalidOperationException();
+            if (!await db.LedgerTransacciones.AsNoTracking().AnyAsync(t => t.IdTransaccionLedger == r.IdTransaccionLedger && t.CreadoPor == uid
+                && t.TipoTransaccion == "WALLET_RECARGA_EFECTIVO_COMERCIO" && t.ReferenciaTipo == "wallet_recargas_comercio"
+                && t.ReferenciaId == r.IdRecarga && t.ValorTotal == r.Valor && t.Estado == "REGISTRADA")
+                || !await db.WalletMovimientos.AsNoTracking().AnyAsync(m => m.IdWallet == r.IdWallet && m.IdTransaccionLedger == r.IdTransaccionLedger
+                    && m.CreadoPor == uid && m.TipoMovimiento == "RECARGA_EFECTIVO_COMERCIO" && m.Naturaleza == "C" && m.Estado == "APLICADO"
+                    && m.ReferenciaId == r.IdRecarga && m.Valor == r.Valor && m.SaldoAntes == r.SaldoWalletAntes && m.SaldoDespues == r.SaldoWalletDespues)
+                || !await (from m in db.WalletCajaMovimientos.AsNoTracking() join c in db.WalletCajasComercio.AsNoTracking() on m.IdCaja equals c.IdCaja
+                    where m.IdRecarga == r.IdRecarga && m.TipoMovimiento == "RECARGA_EFECTIVO" && m.Naturaleza == "E" && m.Valor == r.Valor
+                        && c.IdUsuarioCajero == uid && c.IdComercio == r.IdComercio && c.IdEstablecimiento == r.IdTienda
+                    select m.IdMovimiento).AnyAsync()) throw new InvalidOperationException();
+            var asientos = await db.LedgerMovimientos.AsNoTracking().Where(m => m.IdTransaccionLedger == r.IdTransaccionLedger)
+                .Select(m => new { m.Naturaleza, m.Valor }).ToListAsync();
+            if (asientos.Where(m => m.Naturaleza == "D").Sum(m => m.Valor) != r.Valor
+                || asientos.Where(m => m.Naturaleza == "C").Sum(m => m.Valor) != r.Valor)
+                throw new InvalidOperationException();
+            return ProyectarRecibo(r, snapshot, snapshot.OcultarSaldos || current[0].RolComercio == "CAJERO");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        { throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante de recarga. Conserva la misma solicitud."); }
+    }
+
+    private static RecargarWalletComercioResultDto ProyectarRecibo(WalletRecargaComercio r, ReciboEfectivo snapshot, bool ocultar)
+    {
+        var culture = CultureInfo.GetCultureInfo("es-CO");
+        var texto = $"Recarga de {r.Valor.ToString("N0", culture)} a {snapshot.NombreUsuarioWallet} (Wallet #{r.IdWallet}). "
+            + (ocultar ? "" : $"Saldo anterior: {r.SaldoWalletAntes.ToString("N0", culture)}. Saldo nuevo: {r.SaldoWalletDespues.ToString("N0", culture)}. ")
+            + $"Comercio #{r.IdComercio}{(r.IdTienda.HasValue ? $", sede #{r.IdTienda}" : "")}, cajero #{r.IdUsuarioCajero}. Recarga #{r.IdRecarga}.";
+        return new(r.IdRecarga, r.IdTransaccionLedger, r.IdWallet, r.IdUsuarioWallet, r.Valor,
+            ocultar ? null : r.SaldoWalletAntes, ocultar ? null : r.SaldoWalletDespues,
+            r.IdComercio, r.IdTienda, r.IdUsuarioCajero, "APLICADA", DateTime.SpecifyKind(snapshot.FechaRecarga, DateTimeKind.Utc), texto);
     }
 
     // ── Mis recargas ──────────────────────────────────────────────────────
@@ -425,3 +528,6 @@ public class WalletRecargaComercioService(
         await db.LedgerCuentas.FirstOrDefaultAsync(c => c.IdUnidadNegocio == IdUnidadNegocio && c.Codigo == codigo && c.Estado == "ACTIVA")
         ?? throw new InvalidOperationException($"Cuenta ledger {codigo} no encontrada o inactiva");
 }
+
+public sealed class RecargaEfectivoPinException(VerificacionPin verificacion) : Exception("No fue posible autorizar la recarga con el PIN indicado.")
+{ public VerificacionPin Verificacion { get; } = verificacion; }

@@ -457,7 +457,7 @@ public class CarteraOrdinariaController(
     [Authorize(Policy = "KycAprobado")]
     [OperacionFinanciera]
     [HttpPost("confirmar-avance-wallet")]
-    public async Task<IActionResult> ConfirmarAvanceWallet([FromBody] SimularUtilizacionRequest req)
+    public async Task<IActionResult> ConfirmarAvanceWallet([FromBody] ConfirmarAvanceWalletRequest req)
     {
         // XPAY-712 - Idempotency-Key obligatoria (mismo patrón que QrController.Pagar).
         if (!TryGetIdempotencyKey(out var idempotencyKey, out var idempotencyError))
@@ -470,6 +470,7 @@ public class CarteraOrdinariaController(
                 Response.Headers["Idempotent-Replayed"] = "true";
             return Ok(r.Data);
         }
+        catch (CarteraPinException ex) { return RespuestaPinCartera(ex.Verificacion); }
         catch (IdempotencyConflictException ex) { return Conflict(new { error = ex.Message }); }
         catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { error = ex.Message }); }
         catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
@@ -545,11 +546,45 @@ public class CarteraOrdinariaController(
     [HttpPost("pagar-qr-con-cupo")]
     public async Task<IActionResult> PagarQrConCupo([FromBody] PagarQrConCupoRequest req)
     {
-        try { return Ok(await svc.PagarQrConCupoAsync(req, IdUsuarioActual)); }
+        if (!TryGetIdempotencyKey(out var key, out var error)) return BadRequest(new { error });
+        try
+        {
+            var result = await svc.PagarQrConCupoAsync(req, IdUsuarioActual, key);
+            if (result.Replayed) Response.Headers["Idempotent-Replayed"] = "true";
+            return Ok(result.Data);
+        }
         catch (CarteraPinException ex) { return RespuestaPinCartera(ex.Verificacion); }
+        catch (IdempotencyConflictException ex) { return Conflict(new { error = ex.Message }); }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { error = ex.Message }); }
         catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [Authorize(Policy = "KycAprobado")]
+    [HttpGet("avances/intentos/{key:guid}")]
+    public async Task<IActionResult> ObtenerIntentoAvanceWallet(Guid key)
+    {
+        try
+        {
+            var data = await svc.ObtenerIntentoAvanceWalletAsync(IdUsuarioActual, key);
+            return data is null ? NotFound(new { success = false, message = "Desembolso no encontrado." }) : Ok(new { success = true, data });
+        }
+        catch (ArgumentException ex) { return BadRequest(new { success = false, message = ex.Message }); }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+    }
+
+    [Authorize(Policy = "KycAprobado")]
+    [HttpGet("qr/intentos/{key:guid}")]
+    public async Task<IActionResult> ObtenerIntentoCompraQrCupo(Guid key)
+    {
+        try
+        {
+            var data = await svc.ObtenerIntentoCompraQrCupoAsync(IdUsuarioActual, key);
+            return data is null ? NotFound(new { success = false, message = "Compra no encontrada." }) : Ok(new { success = true, data });
+        }
+        catch (ArgumentException ex) { return BadRequest(new { success = false, message = ex.Message }); }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
     }
 
     // ── CUALQUIER ROL AUTENTICADO: Parámetros públicos ────────────────

@@ -13,7 +13,7 @@ namespace Xpay.Api.Tests.Controllers;
 // el test fallaria con NullReferenceException. Sin red ni BD.
 public sealed class CarteraOrdinariaControllerIdempotenciaTests
 {
-    private static readonly SimularUtilizacionRequest Req =
+    private static readonly ConfirmarAvanceWalletRequest Req =
         new("AVANCE_WALLET", 100000m, 1, "MENSUAL");
 
     private static CarteraOrdinariaController Controller(StringValues? key)
@@ -94,5 +94,16 @@ public sealed class CarteraOrdinariaControllerIdempotenciaTests
         var dos = new StringValues(new[] { Guid.NewGuid().ToString(), Guid.NewGuid().ToString() });
         var r = await Controller(dos).PagarCuotaWallet(new(123, 10000m, "258013"));
         Assert.Equal("Se recibió más de un valor para Idempotency-Key.", Error(r));
+    }
+
+    [Fact]
+    public async Task Compra_QR_sin_GUID_o_GUID_invalido_no_invoca_operacion_financiera()
+    {
+        var req = new PagarQrConCupoRequest("QR-sintetico", 100000m, 1, "MENSUAL", "258013");
+        Assert.Equal("Falta el encabezado Idempotency-Key.", Error(await Controller(null).PagarQrConCupo(req)));
+        foreach (var key in new[] { "", "no-es-guid", Guid.Empty.ToString() })
+            Assert.Equal("Idempotency-Key debe ser un identificador válido.", Error(await Controller(new StringValues(key)).PagarQrConCupo(req)));
+        Assert.Equal("Se recibió más de un valor para Idempotency-Key.", Error(await Controller(new StringValues(new[]
+            { Guid.NewGuid().ToString(), Guid.NewGuid().ToString() })).PagarQrConCupo(req)));
     }
 }

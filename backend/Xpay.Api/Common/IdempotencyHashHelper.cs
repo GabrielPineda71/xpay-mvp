@@ -24,7 +24,7 @@ public static class IdempotencyHashHelper
             ["idUsuario"] = idUsuario,
             ["idWalletOrigen"] = idWalletOrigen,
             ["idWalletDestino"] = idWalletDestino,
-            ["valor"] = NormalizarValor(valor),
+            ["valor"] = NormalizarValorExacto(valor),
             ["descripcion"] = NormalizarTexto(descripcion),
             ["usuarioDestinoEsperado"] = NormalizarTexto(usuarioDestinoEsperado),
         });
@@ -36,7 +36,7 @@ public static class IdempotencyHashHelper
             ["idUsuario"] = idUsuario,
             ["idWalletPagadora"] = idWalletPagadora,
             ["codigoQr"] = codigoQr,
-            ["valor"] = NormalizarValor(valor),
+            ["valor"] = NormalizarValorExacto(valor),
             ["descripcion"] = NormalizarTexto(descripcion),
         });
 
@@ -82,6 +82,27 @@ public static class IdempotencyHashHelper
             ["idUsuario"] = idUsuario,
             ["idUtilizacion"] = idUtilizacion,
             ["valorPago"] = NormalizarValorExacto(valorPago),
+        });
+
+    public static byte[] ComputeCompraQrCupoHash(long idUsuario, string codigoQr, decimal valor, int plazoMeses, string? frecuencia) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "cartera.compra_qr_cupo.v1",
+            ["idUsuario"] = idUsuario,
+            ["codigoQr"] = NormalizarTexto(codigoQr),
+            ["valor"] = NormalizarValorExacto(valor),
+            ["plazoMeses"] = plazoMeses,
+            ["frecuencia"] = NormalizarTexto(frecuencia)?.ToUpperInvariant(),
+        });
+
+    public static byte[] ComputeRecargaEfectivoComercioHash(long idUsuarioCajero, long idUsuarioWallet, decimal valor, string? observaciones) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "wallets.recarga_efectivo_comercio.v1",
+            ["idUsuarioCajero"] = idUsuarioCajero,
+            ["idUsuarioWallet"] = idUsuarioWallet,
+            ["valor"] = NormalizarValorExacto(valor),
+            ["observaciones"] = NormalizarTexto(observaciones),
         });
 
     private static string NormalizarValorExacto(decimal valor)
