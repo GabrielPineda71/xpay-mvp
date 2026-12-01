@@ -51,7 +51,7 @@ public sealed class BrebContinuidadSqlTests(ITestOutputHelper output)
         var passport = new BrebContinuidadPaymentFake { EstadoCreacion = "SETTLED", AntesResponderCreacion = gate.Pausar };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var dbA = f.Abrir(); var a = f.Servicio(dbA, passport);
-        var primero = await a.SolicitarRetiroRealAsync(f.Persona, f.Usuario, 100m, timeout.Token);
+        var primero = (await a.SolicitarRetiroRealAsync(f.Persona, f.Usuario, 100m, Guid.NewGuid(), timeout.Token)).Data;
         var envioA = a.EnviarPaymentAsync(primero.IdBrebRetiro, timeout.Token);
         try
         {
@@ -59,7 +59,7 @@ public sealed class BrebContinuidadSqlTests(ITestOutputHelper output)
             Assert.Equal(100m, dbA.WalletSaldos.Local.Single().SaldoRetenido);
             await f.NuevaResolucionSinteticaAsync();
             await using var dbB = f.Abrir();
-            var segundo = await f.Servicio(dbB, passport).SolicitarRetiroRealAsync(f.Persona, f.Usuario, 200m, timeout.Token);
+            var segundo = (await f.Servicio(dbB, passport).SolicitarRetiroRealAsync(f.Persona, f.Usuario, 200m, Guid.NewGuid(), timeout.Token)).Data;
             Assert.NotEqual(primero.PassportResolutionId, segundo.PassportResolutionId);
             Assert.Equal(300m, (await f.FotoAsync(primero.IdBrebRetiro)).Retenido);
         }

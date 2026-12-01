@@ -55,6 +55,20 @@ describe('Continuidad QA del cliente HTTP tras perder una respuesta financiera',
     expect(fetchSimulado).toHaveBeenCalledTimes(1);
   });
 
+  it.each([400, 500])('HTTP %s sin denegación JSON completa conserva incertidumbre', async status => {
+    fetchSimulado.mockResolvedValue(new Response('<html>respuesta incompleta', { status }));
+    await expect(post('/api/breb/retiros/real', { Monto: 5000 })).rejects.toBeInstanceOf(HttpUncertainError);
+    expect(fetchSimulado).toHaveBeenCalledTimes(1);
+  });
+
+  it('HTTP 500 cuyo cuerpo aborta conserva incertidumbre', async () => {
+    const respuesta = new Response('{}', { status: 500 });
+    vi.spyOn(respuesta, 'json').mockRejectedValue(new DOMException('Cuerpo perdido sintético', 'AbortError'));
+    fetchSimulado.mockResolvedValue(respuesta);
+    await expect(post('/api/breb/retiros/real', { Monto: 5000 })).rejects.toBeInstanceOf(HttpUncertainError);
+    expect(fetchSimulado).toHaveBeenCalledTimes(1);
+  });
+
   it('un GET interrumpido no afirma un efecto financiero ni provoca un POST', async () => {
     fetchSimulado.mockRejectedValue(new TypeError('Lectura sin conexión sintética'));
     await expect(get('/api/breb/mis-retiros')).rejects.toBeInstanceOf(Error);

@@ -60,7 +60,7 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function handleResponse<T>(res: Response): Promise<T> {
+async function handleResponse<T>(res: Response, escritura = false): Promise<T> {
   if (res.status === 401) {
     localStorage.removeItem('xpay_token');
     localStorage.removeItem('xpay_user');
@@ -74,10 +74,14 @@ async function handleResponse<T>(res: Response): Promise<T> {
     let msg: string;
     let codigo: string | undefined;
     try {
-      const body = await res.json() as { message?: string; codigo?: string };
+      const body = await res.json() as { message?: string; codigo?: string; error?: string };
+      if (escritura && (!body || typeof body !== 'object'
+        || ![body.message, body.codigo, body.error].some(v => typeof v === 'string' && v.trim())))
+        throw new Error('El servidor no confirmó una denegación semántica.');
       msg = body.message ?? `Error HTTP ${res.status}`;
       codigo = typeof body.codigo === 'string' ? body.codigo : undefined;
     } catch {
+      if (escritura) throw new HttpUncertainError('No pudimos confirmar el resultado. Consulta la operación antes de repetirla.');
       msg = `Error HTTP ${res.status}`;
     }
     if (res.status === 403 && codigo === 'CUENTA_LIMITADA') {
@@ -125,24 +129,20 @@ export async function post<T>(
   extraHeaders?: Record<string, string>,
   timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
-  let res: Response;
   try {
-    res = await fetch(`${API_BASE_URL}${path}`, {
+    const res = await fetch(`${API_BASE_URL}${path}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(), ...extraHeaders },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
+    // Incluye la descarga/lectura del cuerpo: recibir headers no confirma que
+    // el navegador haya recibido el resultado de una escritura comprometida.
+    return await handleResponse<T>(res, true);
   } catch (err) {
-    if (isTimeoutError(err)) {
-      throw new HttpUncertainError(
-        'Se agotó el tiempo de espera esperando la respuesta del servidor. ' +
-        'No sabemos todavía si la operación se completó del lado del servidor.',
-      );
-    }
-    throw new Error(NET_ERR);
+    if (err instanceof ApiError) throw err;
+    throw new HttpUncertainError('No pudimos confirmar el resultado. Es posible que la operación se haya completado. Revisa su estado antes de repetirla.');
   }
-  return handleResponse<T>(res);
 }
 
 export async function postForm<T>(path: string, form: FormData, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<T> {
@@ -188,10 +188,4 @@ export async function patch<T>(path: string, body: unknown, timeoutMs: number = 
     throw new Error(NET_ERR);
   }
   return handleResponse<T>(res);
-}
-
-// AbortSignal.timeout() rechaza con DOMException("TimeoutError") — nunca
-// con el propio AbortError genérico que produciría una cancelación manual.
-function isTimeoutError(err: unknown): boolean {
-  return err instanceof DOMException && err.name === 'TimeoutError';
 }

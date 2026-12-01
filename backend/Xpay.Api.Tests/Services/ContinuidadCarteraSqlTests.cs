@@ -1,5 +1,9 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using System.Data.Common;
+using System.Text.Json;
+using Xpay.Api.Exceptions;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
 using Xpay.Api.Models;
@@ -27,7 +31,7 @@ public sealed class ContinuidadCarteraSqlTests
         await using (var db = f.Abrir())
             Assert.Equal(ResultadoPin.Correcto, (await new PinTransaccionalService(db).VerificarAsync(f.Usuario, PinCorrecto)).Resultado);
         await using (var db = f.Abrir())
-            await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario);
+            await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid());
         var foto = await f.FotoAsync();
         Assert.Equal(1, foto.Pagos); Assert.Equal(Capital - Abono, foto.Saldo);
         Assert.Equal(Abono, foto.TotalPagado); Assert.Equal(foto.Debitos, foto.Creditos);
@@ -39,11 +43,12 @@ public sealed class ContinuidadCarteraSqlTests
         if (!BrebContinuidadFixture.Conexion(out var connection)) return;
         await using var f = new Fixture(connection); await f.CrearPrestamoAsync();
         var solicitud = new PagarCuotaWalletRequest(f.Utilizacion, Abono, PinCorrecto);
+        var key = Guid.NewGuid();
         // Commit succeeded, but the caller never receives/uses its result.
-        await using (var db = f.Abrir()) _ = await Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario);
+        await using (var db = f.Abrir()) _ = await Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario, key);
         // New context/service models recovery after a lost reply or process restart.
-        // The deployed payment DTO/service accepts no operation key for this retry.
-        await using (var db = f.Abrir()) _ = await Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario);
+        await using (var db = f.Abrir())
+            Assert.True((await Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario, key)).Replayed);
         var foto = await f.FotoAsync();
         Assert.Equal(1, foto.Pagos); Assert.Equal(Capital - Abono, foto.Saldo); Assert.Equal(Abono, foto.TotalPagado);
     }
@@ -61,9 +66,210 @@ public sealed class ContinuidadCarteraSqlTests
             Assert.Equal(ResultadoPin.Incorrecto, comprobacion.Resultado);
         }
         await using (var db = f.Abrir())
-            _ = await Record.ExceptionAsync(() => Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinIncorrecto), f.Usuario));
+            await Assert.ThrowsAsync<CarteraPinException>(() => Servicio(db).PagarCuotaWalletAsync(
+                new(f.Utilizacion, Abono, PinIncorrecto), f.Usuario, Guid.NewGuid()));
         var foto = await f.FotoAsync();
         Assert.Equal(0, foto.Pagos); Assert.Equal(Capital, foto.Saldo); Assert.Equal(0m, foto.TotalPagado);
+    }
+
+    [Fact]
+    public async Task GUID_repetido_con_otro_monto_conflicto_y_GUID_nuevo_permite_abono_legitimo()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(); var key = Guid.NewGuid();
+        await using (var db = f.Abrir()) await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, key);
+        await using (var db = f.Abrir()) await Assert.ThrowsAsync<IdempotencyConflictException>(() =>
+            Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono * 2, PinCorrecto), f.Usuario, key));
+        Assert.Equal(1, (await f.FotoAsync()).Pagos);
+        await using (var db = f.Abrir())
+            Assert.False((await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid())).Replayed);
+        var foto = await f.FotoAsync(); Assert.Equal(2, foto.Pagos); Assert.Equal(Capital - Abono * 2, foto.Saldo);
+    }
+
+    [Fact]
+    public async Task Replay_multicuota_despues_otro_pago_reconstruye_JSON_original_y_GET_solo_titular()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(2); var key = Guid.NewGuid();
+        PagoCuotaResultDto original;
+        await using (var db = f.Abrir()) original = (await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, 75_000m, PinCorrecto), f.Usuario, key)).Data;
+        Assert.Equal(2, original.CuotasAfectadas.Count);
+        await using (var db = f.Abrir()) await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid());
+        await using (var db = f.Abrir())
+        {
+            var replay = await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, 75_000m, PinCorrecto), f.Usuario, key);
+            Assert.True(replay.Replayed); Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(replay.Data));
+            Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, key)));
+            Assert.Null(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario + 1_000_000, key));
+            Assert.Null(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, Guid.NewGuid()));
+        }
+        Assert.Equal(2, (await f.FotoAsync()).Pagos);
+        await using var lectura = f.Abrir();
+        var row = await lectura.WalletIdempotencias.AsNoTracking().SingleAsync(x => x.IdUsuario == f.Usuario && x.IdempotencyKey == key);
+        Assert.True(row.RespuestaDataJson!.Length < 1000);
+        Assert.Equal(new DateTime(9999, 12, 31, 23, 59, 59, 999), row.FechaExpiracion);
+        Assert.DoesNotContain(PinCorrecto, row.RespuestaDataJson); Assert.DoesNotContain("PinHash", row.RespuestaDataJson);
+    }
+
+    [Fact]
+    public async Task Misma_key_concurrente_produce_un_solo_pago()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(); var key = Guid.NewGuid();
+        async Task Ejecutar()
+        {
+            await using var db = f.Abrir();
+            await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, key);
+        }
+        await Task.WhenAll(Ejecutar(), Ejecutar());
+        var foto = await f.FotoAsync(); Assert.Equal(1, foto.Pagos); Assert.Equal(Capital - Abono, foto.Saldo);
+    }
+
+    [Fact]
+    public async Task Cinco_PIN_incorrectos_persisten_bloqueo_sin_reservar_pago_y_PIN_correcto_no_lo_omite()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync();
+        for (var i = 0; i < PinTransaccionalService.MaxIntentos; i++)
+        {
+            await using var db = f.Abrir();
+            await Assert.ThrowsAsync<CarteraPinException>(() => Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinIncorrecto), f.Usuario, Guid.NewGuid()));
+        }
+        await using (var db = f.Abrir())
+        {
+            var rechazo = await Assert.ThrowsAsync<CarteraPinException>(() => Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid()));
+            Assert.Equal(ResultadoPin.Bloqueado, rechazo.Verificacion.Resultado);
+            var pin = await db.PinesTransaccionales.AsNoTracking().SingleAsync(p => p.IdUsuario == f.Usuario);
+            Assert.True(pin.Bloqueado); Assert.Equal(PinTransaccionalService.MaxIntentos, pin.IntentosFallidos);
+            Assert.False(await db.WalletIdempotencias.AnyAsync(i => i.IdUsuario == f.Usuario && i.Endpoint == Xpay.Api.Common.IdempotencyEndpoints.CarteraPagoCuotaWallet));
+        }
+        var foto = await f.FotoAsync(); Assert.Equal(0, foto.Pagos); Assert.Equal(Capital, foto.Saldo);
+    }
+
+    [Fact]
+    public async Task Cambio_PIN_entre_autenticar_y_primera_escritura_revierte_pago_y_reserva()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync();
+        var gate = new CambiarPinAntesReserva(async () =>
+        {
+            await using var db = f.Abrir();
+            var cambio = await new PinTransaccionalService(db).CambiarAsync(f.Usuario,
+                new CambiarPinRequest { PinActual = PinCorrecto, PinNuevo = "369148", ConfirmacionPinNuevo = "369148" });
+            Assert.Equal(ResultadoPin.Correcto, cambio.Resultado);
+        });
+        await using (var db = f.Abrir(gate))
+        {
+            var error = await Assert.ThrowsAsync<CarteraPinException>(() => Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid()));
+            Assert.Equal(ResultadoPin.CambiadoConcurrentemente, error.Verificacion.Resultado); Assert.True(gate.Ejecutado);
+        }
+        var foto = await f.FotoAsync(); Assert.Equal(0, foto.Pagos); Assert.Equal(Capital, foto.Saldo);
+        await using var lectura = f.Abrir();
+        Assert.False(await lectura.WalletIdempotencias.AnyAsync(i => i.IdUsuario == f.Usuario && i.Endpoint == Xpay.Api.Common.IdempotencyEndpoints.CarteraPagoCuotaWallet));
+    }
+
+    [Fact]
+    public async Task Contexto_con_tracking_antiguo_relee_saldo_cupo_y_cuotas_despues_de_otro_pago()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync();
+        await using var viejo = f.Abrir();
+        await viejo.WalletSaldos.Where(x => x.IdWallet == f.Wallet).LoadAsync();
+        await viejo.CarteraCuposOrdinarios.Where(x => x.IdCupo == f.Cupo).LoadAsync();
+        await viejo.CarteraUtilizaciones.Where(x => x.IdUtilizacion == f.Utilizacion).LoadAsync();
+        await viejo.CarteraCuotas.Where(x => x.IdUtilizacion == f.Utilizacion).LoadAsync();
+        await using (var otro = f.Abrir()) await Servicio(otro).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid());
+        await Servicio(viejo).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, Guid.NewGuid());
+        var foto = await f.FotoAsync(); Assert.Equal(2, foto.Pagos); Assert.Equal(Capital - 2 * Abono, foto.Saldo);
+        Assert.Equal(2 * Abono, foto.TotalPagado);
+    }
+
+    [Fact]
+    public async Task Falla_antes_commit_revierte_pago_saldo_ledger_y_reserva_y_permite_misma_key()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(); var key = Guid.NewGuid();
+        await using (var db = f.Abrir(new FallarAntesCommit()))
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, key));
+        var antes = await f.FotoAsync(); Assert.Equal(0, antes.Pagos); Assert.Equal(Capital, antes.Saldo);
+        Assert.Equal(0m, antes.Debitos); Assert.Equal(0m, antes.Creditos);
+        await using (var db = f.Abrir())
+        {
+            Assert.Null(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, key));
+            Assert.False((await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, Abono, PinCorrecto), f.Usuario, key)).Replayed);
+        }
+        Assert.Equal(1, (await f.FotoAsync()).Pagos);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Comprobante_corrupto_no_devuelve_otro_recibo_ni_repite_dinero(bool recurso)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(); var key = Guid.NewGuid();
+        var solicitud = new PagarCuotaWalletRequest(f.Utilizacion, Abono, PinCorrecto);
+        await using (var db = f.Abrir()) await Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario, key);
+        await using (var db = f.Abrir())
+        {
+            var row = await db.WalletIdempotencias.SingleAsync(i => i.IdUsuario == f.Usuario && i.IdempotencyKey == key);
+            if (recurso) row.IdRecurso += 1_000_000;
+            else row.IdTransaccionLedger += 1_000_000;
+            await db.SaveChangesAsync();
+        }
+        await using (var db = f.Abrir())
+            await Assert.ThrowsAsync<IdempotencyUnavailableException>(() => Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, key));
+        await using (var db = f.Abrir())
+            await Assert.ThrowsAsync<IdempotencyUnavailableException>(() => Servicio(db).PagarCuotaWalletAsync(solicitud, f.Usuario, key));
+        var foto = await f.FotoAsync(); Assert.Equal(1, foto.Pagos); Assert.Equal(Capital - Abono, foto.Saldo);
+    }
+
+    private sealed class FallarAntesCommit : DbTransactionInterceptor
+    {
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction,
+            TransactionEventData data, InterceptionResult result, CancellationToken ct = default)
+            => throw new InvalidOperationException("Fallo sintético anterior al commit financiero.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Compra_QR_con_cupo_exige_PIN_real_y_con_PIN_valido_preserva_su_flujo(bool correcto)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearPrestamoAsync(); var qr = await f.CrearQrAsync();
+        await using (var db = f.Abrir())
+        {
+            var solicitud = new PagarQrConCupoRequest(qr, 50_000m, 1, "MENSUAL", correcto ? PinCorrecto : PinIncorrecto);
+            if (correcto)
+            {
+                var result = await Servicio(db).PagarQrConCupoAsync(solicitud, f.Usuario);
+                Assert.Equal(50_000m, result.ValorCompra); Assert.Equal(150_000m, result.NuevoCupoUsado);
+                Assert.DoesNotContain("PinHash", JsonSerializer.Serialize(result));
+            }
+            else
+            {
+                var error = await Assert.ThrowsAsync<CarteraPinException>(() => Servicio(db).PagarQrConCupoAsync(solicitud, f.Usuario));
+                Assert.Equal(ResultadoPin.Incorrecto, error.Verificacion.Resultado);
+            }
+        }
+        await using var lectura = f.Abrir();
+        Assert.Equal(correcto ? 1 : 0, await lectura.VentasQr.CountAsync(v => v.IdWalletUsuario == f.Wallet));
+        Assert.Equal(correcto ? 150_000m : 100_000m, await lectura.CarteraCuposOrdinarios.Where(c => c.IdCupo == f.Cupo).Select(c => c.CupoUsado).SingleAsync());
+        Assert.Equal(Capital, (await f.FotoAsync()).Saldo);
+    }
+
+    private sealed class CambiarPinAntesReserva(Func<Task> cambiar) : DbCommandInterceptor
+    {
+        public bool Ejecutado { get; private set; }
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken ct = default)
+        {
+            if (!Ejecutado && command.CommandText.Contains("[wallet_idempotencia]", StringComparison.Ordinal)
+                && command.CommandText.Contains("INSERT", StringComparison.Ordinal))
+            { Ejecutado = true; await cambiar(); }
+            return result;
+        }
     }
 
     private static CarteraOrdinariaService Servicio(XpayDbContext db) => new(db,
@@ -77,9 +283,11 @@ public sealed class ContinuidadCarteraSqlTests
         internal long Wallet { get; private set; }
         internal long Cupo { get; private set; }
         internal long Utilizacion { get; private set; }
-        internal XpayDbContext Abrir() => new(new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(connection).Options);
+        private long Comercio, Tienda, Qr;
+        internal XpayDbContext Abrir(params IInterceptor[] interceptors) => new(new DbContextOptionsBuilder<XpayDbContext>()
+            .UseSqlServer(connection).AddInterceptors(interceptors).Options);
 
-        internal async Task CrearPrestamoAsync()
+        internal async Task CrearPrestamoAsync(int plazoMeses = 1)
         {
             await using var db = Abrir(); var ahora = DateTime.UtcNow;
             var unidad = await db.Database.SqlQueryRaw<long>(
@@ -109,8 +317,23 @@ public sealed class ContinuidadCarteraSqlTests
             db.CarteraCuposOrdinarios.Add(cupo); await db.SaveChangesAsync(); Cupo = cupo.IdCupo;
             await new PinTransaccionalService(db).CrearAsync(Usuario,
                 new CrearPinRequest { ClaveActual = Clave, Pin = PinCorrecto, ConfirmacionPin = PinCorrecto });
-            var r = await Servicio(db).ConfirmarAvanceWalletAsync(new("AVANCE_WALLET", Capital, 1, "MENSUAL"), Usuario, Guid.NewGuid());
+            var r = await Servicio(db).ConfirmarAvanceWalletAsync(new("AVANCE_WALLET", Capital, plazoMeses, "MENSUAL"), Usuario, Guid.NewGuid());
             Assert.False(r.Replayed); Utilizacion = r.Data.IdUtilizacion;
+        }
+
+        internal async Task<string> CrearQrAsync()
+        {
+            await using var db = Abrir(); var ahora = DateTime.UtcNow;
+            var unidad = await db.Wallets.Where(w => w.IdWallet == Wallet).Select(w => w.IdUnidadNegocio).SingleAsync();
+            var comercio = new Comercio { IdUnidadNegocio = unidad, NombreComercial = "Comercio sintético de continuidad",
+                Estado = "ACTIVO", FechaCreacion = ahora };
+            db.Comercios.Add(comercio); await db.SaveChangesAsync(); Comercio = comercio.IdComercio;
+            var tienda = new ComercioTienda { IdComercio = Comercio, NombreTienda = "Tienda sintética", Estado = "ACTIVO", FechaCreacion = ahora };
+            db.ComercioTiendas.Add(tienda); await db.SaveChangesAsync(); Tienda = tienda.IdTienda;
+            var qr = new QrComercio { IdComercio = Comercio, IdTienda = Tienda, CodigoQr = "CONT-QR-" + Guid.NewGuid().ToString("N"),
+                Estado = "ACTIVO", FechaCreacion = ahora };
+            db.QrComercios.Add(qr); await db.SaveChangesAsync(); Qr = qr.IdQr;
+            return qr.CodigoQr;
         }
 
         internal async Task<Foto> FotoAsync()
@@ -138,9 +361,6 @@ public sealed class ContinuidadCarteraSqlTests
             if (Usuario > 0)
             {
                 await db.WalletIdempotencias.Where(i => i.IdUsuario == Usuario).ExecuteDeleteAsync();
-                var ids = await db.LedgerTransacciones.Where(t => t.CreadoPor == Usuario).Select(t => t.IdTransaccionLedger).ToArrayAsync();
-                await db.LedgerMovimientos.Where(m => ids.Contains(m.IdTransaccionLedger)).ExecuteDeleteAsync();
-                await db.LedgerTransacciones.Where(t => ids.Contains(t.IdTransaccionLedger)).ExecuteDeleteAsync();
             }
             if (Cupo > 0)
             {
@@ -149,6 +369,16 @@ public sealed class ContinuidadCarteraSqlTests
                 await db.CarteraUtilizaciones.Where(u => u.IdCupo == Cupo).ExecuteDeleteAsync();
                 await db.CarteraCuposOrdinarios.Where(c => c.IdCupo == Cupo).ExecuteDeleteAsync();
             }
+            if (Wallet > 0) await db.VentasQr.Where(v => v.IdWalletUsuario == Wallet).ExecuteDeleteAsync();
+            if (Usuario > 0)
+            {
+                var ids = await db.LedgerTransacciones.Where(t => t.CreadoPor == Usuario).Select(t => t.IdTransaccionLedger).ToArrayAsync();
+                await db.LedgerMovimientos.Where(m => ids.Contains(m.IdTransaccionLedger)).ExecuteDeleteAsync();
+                await db.LedgerTransacciones.Where(t => ids.Contains(t.IdTransaccionLedger)).ExecuteDeleteAsync();
+            }
+            if (Qr > 0) await db.QrComercios.Where(q => q.IdQr == Qr).ExecuteDeleteAsync();
+            if (Tienda > 0) await db.ComercioTiendas.Where(t => t.IdTienda == Tienda).ExecuteDeleteAsync();
+            if (Comercio > 0) await db.Comercios.Where(c => c.IdComercio == Comercio).ExecuteDeleteAsync();
             if (Wallet > 0)
             {
                 await db.WalletSaldos.Where(s => s.IdWallet == Wallet).ExecuteDeleteAsync();

@@ -101,12 +101,12 @@ jobs:
           --results-directory TestResults/continuidad
           --logger 'trx;LogFileName=continuidad-sql.trx'
 
-      - name: Controles existentes de idempotencia, locks y PIN
+      - name: Bateria backend completa ademas de continuidad (SQL real)
         if: always() && steps.schema.outcome == 'success' && steps.build.outcome == 'success'
         run: >-
           dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj
           --no-build --no-restore --configuration Release
-          --filter 'FullyQualifiedName~WalletRecargaBrebSqlTests|FullyQualifiedName~CarteraAvanceWalletIdempotenciaTests|FullyQualifiedName~LibranzaAutorizacionAnticipoSqlTests|FullyQualifiedName~DestinatarioWalletSqlTests|FullyQualifiedName~PinTransaccionalSqlTests'
+          --filter 'FullyQualifiedName!~Continuidad'
           --results-directory TestResults/controles
           --logger 'trx;LogFileName=controles-sql.trx'
 
@@ -151,10 +151,11 @@ jobs:
           node-version: "20"
       - name: Instalar dependencias
         run: npm ci
-      - name: Probar perdida de respuesta y reintentos de usuario
+      - name: Compilar tipos de interfaz
+        run: npx tsc --noEmit
+      - name: Probar recuperacion y toda la bateria de interfaz
         run: >-
-          npm test -- src/api/client.continuidad.test.ts
-          src/pages/UserWalletPage.continuidad.test.tsx
+          npm test --
           --reporter=default --reporter=json
           --outputFile=continuidad-frontend-results.json
       - name: Conservar reporte de interfaz incluso con fallos

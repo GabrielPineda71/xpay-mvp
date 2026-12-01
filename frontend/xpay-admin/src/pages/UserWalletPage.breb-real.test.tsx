@@ -74,6 +74,9 @@ async function renderPage(initialTab = 'retirar-breb', getImpl: (path: string) =
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify(mockUser));
+  localStorage.setItem('xpay_token', mockUser.token);
   mockGet.mockReset();
   mockPost.mockReset();
 });
@@ -287,7 +290,7 @@ describe('UserWalletPage — Retirar a mi llave Bre-B (REAL)', () => {
     await user.click(await screen.findByRole('button', { name: /Confirmar retiro/i }));
 
     await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
-      '/api/breb/retiros/real', { Monto: 5000, Pin: '258014' }, undefined, expect.any(Number),
+      '/api/breb/retiros/real', { Monto: 5000, Pin: '258014' }, expect.objectContaining({ 'Idempotency-Key': expect.any(String) }), expect.any(Number),
     ));
   });
 

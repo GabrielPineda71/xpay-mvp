@@ -496,10 +496,47 @@ public class CarteraOrdinariaController(
     [HttpPost("pagar-cuota-wallet")]
     public async Task<IActionResult> PagarCuotaWallet([FromBody] PagarCuotaWalletRequest req)
     {
-        try { return Ok(await svc.PagarCuotaWalletAsync(req, IdUsuarioActual)); }
+        if (!TryGetIdempotencyKey(out var key, out var error)) return BadRequest(new { error });
+        try
+        {
+            var result = await svc.PagarCuotaWalletAsync(req, IdUsuarioActual, key);
+            if (result.Replayed) Response.Headers["Idempotent-Replayed"] = "true";
+            return Ok(result.Data);
+        }
+        catch (CarteraPinException ex) { return RespuestaPinCartera(ex.Verificacion); }
+        catch (IdempotencyConflictException ex) { return Conflict(new { error = ex.Message }); }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { error = ex.Message }); }
         catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }
+    }
+
+    [Authorize(Policy = "KycAprobado")]
+    [HttpGet("pagos/intentos/{key:guid}")]
+    public async Task<IActionResult> ObtenerIntentoPagoCuota(Guid key)
+    {
+        try
+        {
+            var data = await svc.ObtenerIntentoPagoCuotaAsync(IdUsuarioActual, key);
+            return data is null ? NotFound(new { success = false, message = "No encontramos un pago confirmado con esta solicitud." })
+                : Ok(new { success = true, data });
+        }
+        catch (ArgumentException ex) { return BadRequest(new { success = false, message = ex.Message }); }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+    }
+
+    private IActionResult RespuestaPinCartera(VerificacionPin v)
+    {
+        var (status, codigo, message) = v.Resultado switch
+        {
+            ResultadoPin.NoConfigurado => (428, "PIN_NO_CONFIGURADO", RequierePinTransaccionalAttribute.MensajeNoConfigurado),
+            ResultadoPin.ActualizacionRequerida => (428, "PIN_ACTUALIZACION_REQUERIDA", RequierePinTransaccionalAttribute.MensajeActualizacion),
+            ResultadoPin.Bloqueado => (423, "PIN_BLOQUEADO", RequierePinTransaccionalAttribute.MensajeBloqueado),
+            ResultadoPin.CambiadoConcurrentemente => (400, "PIN_CAMBIADO", RequierePinTransaccionalAttribute.MensajeCambiado),
+            ResultadoPin.FormatoInvalido => (400, "PIN_REQUERIDO", RequierePinTransaccionalAttribute.MensajeRequerido),
+            _ => (400, "PIN_INCORRECTO", $"PIN incorrecto. Te quedan {v.IntentosRestantes} intento(s)."),
+        };
+        return StatusCode(status, new { success = false, codigo, message, intentosRestantes = v.IntentosRestantes });
     }
 
     // ── USUARIO: Compra QR con Cupo Ordinario ──────────────────────────
@@ -509,6 +546,7 @@ public class CarteraOrdinariaController(
     public async Task<IActionResult> PagarQrConCupo([FromBody] PagarQrConCupoRequest req)
     {
         try { return Ok(await svc.PagarQrConCupoAsync(req, IdUsuarioActual)); }
+        catch (CarteraPinException ex) { return RespuestaPinCartera(ex.Verificacion); }
         catch (KeyNotFoundException ex) { return NotFound(new { error = ex.Message }); }
         catch (ArgumentException ex) { return BadRequest(new { error = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { error = ex.Message }); }

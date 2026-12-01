@@ -69,4 +69,30 @@ public sealed class CarteraOrdinariaControllerIdempotenciaTests
             "Se recibió más de un valor para Idempotency-Key.",
             Error(r));
     }
+
+    [Fact]
+    public async Task Pago_cuota_sin_header_no_invoca_operacion_financiera()
+    {
+        var r = await Controller(null).PagarCuotaWallet(new(123, 10000m, "258013"));
+        Assert.Equal("Falta el encabezado Idempotency-Key.", Error(r));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("no-es-guid")]
+    [InlineData("00000000-0000-0000-0000-000000000000")]
+    public async Task Pago_cuota_key_invalida_no_invoca_operacion_financiera(string valor)
+    {
+        var r = await Controller(new StringValues(valor)).PagarCuotaWallet(new(123, 10000m, "258013"));
+        Assert.Equal("Idempotency-Key debe ser un identificador válido.", Error(r));
+    }
+
+    [Fact]
+    public async Task Pago_cuota_dos_headers_no_invoca_operacion_financiera()
+    {
+        var dos = new StringValues(new[] { Guid.NewGuid().ToString(), Guid.NewGuid().ToString() });
+        var r = await Controller(dos).PagarCuotaWallet(new(123, 10000m, "258013"));
+        Assert.Equal("Se recibió más de un valor para Idempotency-Key.", Error(r));
+    }
 }

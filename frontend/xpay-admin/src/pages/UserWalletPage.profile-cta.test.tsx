@@ -87,6 +87,9 @@ function renderWalletAt(initialTab: string, llave: unknown = null) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify(mockUser));
+  localStorage.setItem('xpay_token', mockUser.token);
   consultaLlave = null;
   errorLlave = false;
   estadoKyc = 'APROBADO';
@@ -231,7 +234,7 @@ describe('UserWalletPage — Resolve y endpoints financieros permanecen en Retir
     await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
       '/api/breb/retiros/real',
       { Monto: 5000, Pin: '258014' },
-      undefined,
+      expect.objectContaining({ 'Idempotency-Key': expect.any(String) }),
       45_000,
     ));
   });

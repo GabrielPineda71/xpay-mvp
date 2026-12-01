@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { get, post } from '../api/client.ts';
+import { get, post, ApiError } from '../api/client.ts';
+import { actorSesionFinanciero, prepararIntencion, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
+  type IntentoFinanciero, type IntencionFinanciera, type ActorFinanciero } from '../utils/intencionFinanciera.ts';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
 import { SolicitarCupoPanel } from '../components/cartera/SolicitarCupoPanel.tsx';
 import '../cartera-ordinaria.css';
@@ -167,6 +169,16 @@ function olvidarClaveAvance(): void {
 type ModoSimulador = 'compra' | 'desembolso';
 
 export function MiCarteraOrdinariaPage() {
+  const pagoActor = useRef<ActorFinanciero | null>(null);
+  const pagoEnCurso = useRef(false);
+  const [pagoPendiente, setPagoPendiente] = useState<IntencionFinanciera | null>(() => {
+    try {
+      pagoActor.current = actorSesionFinanciero();
+      return intencionPendiente(pagoActor.current, '/api/cartera-ordinaria/pagar-cuota-wallet');
+    } catch { return null; }
+  });
+  const [pagoRecuperado, setPagoRecuperado] = useState<PagoCuotaResult | null>(null);
+  const [recuperacionPagoError, setRecuperacionPagoError] = useState('');
   const location = useLocation();
   const qp = new URLSearchParams(location.search);
   const origenQR   = qp.get('origen') === 'QR';
@@ -207,7 +219,7 @@ export function MiCarteraOrdinariaPage() {
   const [pagoError, setPagoError]         = useState('');
   const [pagoResult, setPagoResult]       = useState<PagoCuotaResult | null>(null);
   const pagoDeshabilitado = pagoBusy || !pagoValor || Number(pagoValor) <= 0
-    || (walletSaldo !== null && Number(pagoValor) > walletSaldo) || !esPinValido(pagoPin);
+    || (!pagoPendiente && walletSaldo !== null && Number(pagoValor) > walletSaldo) || !esPinValido(pagoPin);
 
   const cargarWalletSaldo = (idWallet: number) => {
     get<WalletEstadoCuenta>(`/api/reportes/wallet/${idWallet}/estado-cuenta`)
@@ -254,7 +266,8 @@ export function MiCarteraOrdinariaPage() {
 
   const abrirPago = (credito: MiCredito) => {
     setPagoAbierto(credito.idUtilizacion);
-    setPagoValor(credito.valorProximaCuota ? String(credito.valorProximaCuota) : '');
+    setPagoValor(pagoPendiente?.referencia === credito.idUtilizacion ? String(pagoPendiente.importe)
+      : credito.valorProximaCuota ? String(credito.valorProximaCuota) : '');
     setPagoPin('');
     setPagoError('');
     setPagoResult(null);
@@ -269,22 +282,29 @@ export function MiCarteraOrdinariaPage() {
   };
 
   const pagarCuota = async () => {
-    if (pagoAbierto === null) return;
+    if (pagoAbierto === null || pagoEnCurso.current) return;
     const valorNum = Number(pagoValor) || 0;
     if (valorNum <= 0) { setPagoError('Ingresa un valor válido'); return; }
-    if (walletSaldo !== null && valorNum > walletSaldo) {
-      setPagoError(`El valor supera tu saldo de Wallet (${fmt(walletSaldo)})`);
-      return;
-    }
     if (!esPinValido(pagoPin)) { setPagoError(MENSAJE_FORMATO_PIN); return; }
 
-    setPagoBusy(true); setPagoError(''); setPagoResult(null);
+    let intento: IntentoFinanciero | null = null;
+    pagoEnCurso.current = true; setPagoBusy(true); setPagoError(''); setPagoResult(null);
     try {
+      if (!pagoActor.current) throw new Error('Vuelve a ingresar antes de confirmar el pago.');
+      intento = await prepararIntencion(pagoActor.current, '/api/cartera-ordinaria/pagar-cuota-wallet', { idUtilizacion: pagoAbierto, valorPago: valorNum });
+      setPagoPendiente(intento.intencion);
+      if (!intento.recuperado && walletSaldo !== null && valorNum > walletSaldo) {
+        finalizarIntencion(pagoActor.current, intento.intencion); setPagoPendiente(null);
+        throw new Error(`El valor supera tu saldo de Wallet (${fmt(walletSaldo)})`);
+      }
       const result = await post<PagoCuotaResult>('/api/cartera-ordinaria/pagar-cuota-wallet', {
         idUtilizacion: pagoAbierto,
         valorPago:     valorNum,
         pin:           pagoPin,
-      });
+      }, cabecerasFinancieras(pagoActor.current, intento.intencion));
+      if (!Number.isSafeInteger(result.idPago) || result.idPago <= 0 || result.valorPago !== valorNum)
+        throw new Error('No pudimos confirmar el resultado del pago. Consulta el pago pendiente antes de repetirlo.');
+      finalizarIntencion(pagoActor.current, intento.intencion); setPagoPendiente(null);
       setPagoResult(result);
       setCupo(prev => prev ? {
         ...prev,
@@ -293,10 +313,30 @@ export function MiCarteraOrdinariaPage() {
       } : prev);
       setWalletSaldo(result.saldoWalletDespues);
       cargarCreditos();
+      cargarCupo();
       await recargarCuotasSiVisibles(pagoAbierto);
     } catch (e: unknown) {
+      if (intento && !intento.recuperado && e instanceof ApiError && [400, 403, 404, 422, 423, 428].includes(e.status) && pagoActor.current) {
+        finalizarIntencion(pagoActor.current, intento.intencion); setPagoPendiente(null);
+      }
       setPagoError(e instanceof Error ? e.message : 'Error al procesar el pago');
-    } finally { setPagoBusy(false); setPagoPin(''); }
+    } finally { pagoEnCurso.current = false; setPagoBusy(false); setPagoPin(''); }
+  };
+
+  const recuperarPago = async () => {
+    if (!pagoActor.current || !pagoPendiente || pagoEnCurso.current) return;
+    pagoEnCurso.current = true; setPagoBusy(true); setRecuperacionPagoError('');
+    try {
+      const r = await get<{ success: boolean; data: PagoCuotaResult }>(`/api/cartera-ordinaria/pagos/intentos/${pagoPendiente.key}`);
+      if (!r.success || !Number.isSafeInteger(r.data?.idPago) || r.data.idPago <= 0 || r.data.valorPago !== pagoPendiente.importe)
+        throw new Error('No pudimos confirmar el pago pendiente.');
+      finalizarIntencion(pagoActor.current, pagoPendiente); setPagoPendiente(null); setPagoRecuperado(r.data);
+      cargarCupo(); cargarCreditos();
+    } catch (err) {
+      setRecuperacionPagoError(err instanceof ApiError && err.status === 404
+        ? 'Aún no hay un resultado confirmado. Puedes consultar de nuevo o confirmar el mismo crédito y monto con la misma operación pendiente.'
+        : 'No pudimos consultar el pago. Conservamos tu operación pendiente; no confirmes un pago diferente.');
+    } finally { pagoEnCurso.current = false; setPagoBusy(false); }
   };
 
   const confirmarAvanceWallet = async () => {
@@ -389,6 +429,12 @@ export function MiCarteraOrdinariaPage() {
       </Link>
 
       <h2 className="cartera-page-title">Mi Cartera Ordinaria</h2>
+      {pagoPendiente && <section className="cartera-solicitud" aria-label="Pago pendiente">
+        <p>Hay un pago pendiente de confirmar. Consulta su resultado antes de hacer otro pago.</p>
+        <button type="button" disabled={pagoBusy} onClick={() => void recuperarPago()}>Consultar pago pendiente</button>
+        {recuperacionPagoError && <p role="alert">{recuperacionPagoError}</p>}
+      </section>}
+      {pagoRecuperado && <p role="status">Pago confirmado #{pagoRecuperado.idPago} · {fmt(pagoRecuperado.valorPago)}</p>}
 
       {/* Contexto QR */}
       {origenQR && qpQrCode && (
@@ -744,7 +790,7 @@ export function MiCarteraOrdinariaPage() {
                       <>
                         <label style={{ display: 'flex', flexDirection: 'column', fontSize: 13, marginBottom: '0.6rem' }}>
                           Valor a pagar (COP)
-                          <input type="number" value={pagoValor} onChange={e => setPagoValor(e.target.value)}
+                          <input type="number" disabled={pagoBusy} value={pagoValor} onChange={e => setPagoValor(e.target.value)}
                             style={{ marginTop: 4, padding: '6px 8px', border: '1px solid #ccc', borderRadius: 4 }} />
                         </label>
                         <p style={{ fontSize: 12, color: '#555', margin: '0 0 0.6rem' }}>
@@ -776,7 +822,7 @@ export function MiCarteraOrdinariaPage() {
                             }}>
                             {pagoBusy ? 'Pagando…' : 'Confirmar pago'}
                           </button>
-                          <button onClick={cerrarPago}
+                          <button disabled={pagoBusy} onClick={cerrarPago}
                             style={{ padding: '8px 16px', background: '#eee', border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 14 }}>
                             Cancelar
                           </button>

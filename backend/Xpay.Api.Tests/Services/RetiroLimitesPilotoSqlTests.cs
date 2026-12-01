@@ -183,17 +183,33 @@ public sealed class RetiroLimitesPilotoSqlTests
     private static async Task<MotivoBloqueoFinanciero?> IntentarAsync(
         string cs, Sembrado s, decimal monto, Dictionary<string, string?> valores)
     {
-        await using var db = NuevoContexto(cs);
-        var config = new ConfigurationBuilder().AddInMemoryCollection(valores).Build();
-        var svc = new BrebPaymentService(db, new FakePassportPaymentClient(), config,
-            NullLogger<BrebPaymentService>.Instance,
-            new ControlOperacionesFinancieras(config, AmbienteXpayTests.Ambiente("Production")));
-        try
+        var key = Guid.NewGuid();
+        for (var intento = 0; intento < 10; intento++)
         {
-            await svc.SolicitarRetiroRealAsync(s.IdPersona, s.IdUsuario, monto);
-            return null;
+            await using var db = NuevoContexto(cs);
+            var config = new ConfigurationBuilder().AddInMemoryCollection(valores).Build();
+            var svc = new BrebPaymentService(db, new FakePassportPaymentClient(), config,
+                NullLogger<BrebPaymentService>.Instance,
+                new ControlOperacionesFinancieras(config, AmbienteXpayTests.Ambiente("Production")));
+            try
+            {
+                await svc.SolicitarRetiroRealAsync(s.IdPersona, s.IdUsuario, monto, key);
+                return null;
+            }
+            catch (OperacionFinancieraBloqueadaException ex) { return ex.Motivo; }
+            catch (InvalidOperationException ex) when (ex.Message.StartsWith("Esta verificación de llave ya se utilizó.", StringComparison.Ordinal))
+            {
+                // Cada intención válida necesita una resolución nueva. Solo
+                // esta fixture simula resolverla otra vez tras un rechazo
+                // definitivo sin reserva; nunca llama a un proveedor.
+                var resolution = "limit-synthetic-" + Guid.NewGuid().ToString("N");
+                var expiry = DateTime.UtcNow.AddHours(1);
+                await db.PassportBrebLlaves.Where(l => l.IdBrebLlave == s.IdLlave).ExecuteUpdateAsync(u => u
+                    .SetProperty(l => l.PassportResolutionId, resolution)
+                    .SetProperty(l => l.PassportResolutionExpiresAtUtc, expiry));
+            }
         }
-        catch (OperacionFinancieraBloqueadaException ex) { return ex.Motivo; }
+        throw new InvalidOperationException("La fixture no pudo asignar una resolución sintética distinta tras diez intentos.");
     }
 
     private static async Task<Sembrado> SembrarAsync(string cs, Creados c)
@@ -297,7 +313,10 @@ public sealed class RetiroLimitesPilotoSqlTests
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.wallets WHERE id_wallet = {w}");
             }
             foreach (var u in c.Usuarios)
+            {
+                await ctx.WalletIdempotencias.Where(i => i.IdUsuario == u && i.Endpoint == IdempotencyEndpoints.BrebRetiroReal).ExecuteDeleteAsync();
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.usuarios WHERE id_usuario = {u}");
+            }
             foreach (var p in c.Personas)
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.personas WHERE id_persona = {p}");
         }

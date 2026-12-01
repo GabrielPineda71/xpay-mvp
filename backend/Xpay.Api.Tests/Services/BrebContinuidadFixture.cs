@@ -97,8 +97,8 @@ internal sealed class BrebContinuidadFixture(string connection) : IAsyncDisposab
     internal async Task<PassportBrebRetiro> CrearEnviadoAsync(BrebContinuidadPaymentFake fake, decimal valor = 100m)
     {
         await using var db = Abrir(); var svc = Servicio(db, fake);
-        var retiro = await svc.SolicitarRetiroRealAsync(Persona, Usuario, valor);
-        return await svc.EnviarPaymentAsync(retiro.IdBrebRetiro);
+        var retiro = await svc.SolicitarRetiroRealAsync(Persona, Usuario, valor, Guid.NewGuid());
+        return await svc.EnviarPaymentAsync(retiro.Data.IdBrebRetiro);
     }
 
     internal async Task<(decimal Disponible, decimal Retenido, int Liquidaciones, int Rechazos)> FotoAsync(long retiro)
@@ -125,6 +125,7 @@ internal sealed class BrebContinuidadFixture(string connection) : IAsyncDisposab
             await db.WalletMovimientos.Where(m => m.IdWallet == Wallet).ExecuteDeleteAsync();
             await db.PassportBrebRetiros.Where(r => r.IdWallet == Wallet).ExecuteUpdateAsync(s => s.SetProperty(r => r.IdTransaccionLedger, (long?)null));
         }
+        if (Usuario > 0) await db.WalletIdempotencias.Where(i => i.IdUsuario == Usuario).ExecuteDeleteAsync();
         if (ledgers.Length > 0)
         {
             await db.LedgerMovimientos.Where(m => ledgers.Contains(m.IdTransaccionLedger)).ExecuteDeleteAsync();
@@ -154,6 +155,7 @@ internal sealed class BrebContinuidadPaymentFake : IPassportPaymentClient
     internal bool PerderRespuestaCreacion { get; set; }
     internal Func<CancellationToken, Task>? AntesResponderCreacion { get; set; }
     internal Func<CancellationToken, Task>? AntesResponderConsulta { get; set; }
+    internal Action<PassportPaymentResponse>? AlterarRespuestaConsulta { get; set; }
 
     public async Task<PassportPaymentResponse> CreateBrebPaymentAsync(PassportCreatePaymentRequest request, CancellationToken ct = default)
     {
@@ -171,7 +173,9 @@ internal sealed class BrebContinuidadPaymentFake : IPassportPaymentClient
         Interlocked.Increment(ref _retrieves);
         if (!_porId.TryGetValue(paymentId, out var payment)) throw new InvalidOperationException("Payment sintético desconocido.");
         if (AntesResponderConsulta is not null) await AntesResponderConsulta(ct);
-        return Copia(payment);
+        var response = Copia(payment);
+        AlterarRespuestaConsulta?.Invoke(response);
+        return response;
     }
     internal void Estado(string id, string estado)
     {

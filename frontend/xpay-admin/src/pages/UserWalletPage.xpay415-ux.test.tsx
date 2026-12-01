@@ -87,6 +87,9 @@ function renderWalletAt(initialTab = 'saldo', getImpl: (path: string) => Promise
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify(mockUser));
+  localStorage.setItem('xpay_token', mockUser.token);
   mockGet.mockReset();
   mockPost.mockReset();
 });

@@ -65,6 +65,32 @@ public static class IdempotencyHashHelper
             ["fechaSimulada"] = NormalizarTexto(fechaSimulada),
         });
 
+    // La identidad de la intención no incluye PIN, token ni resolución bancaria.
+    // Antes de guardar decimal(18,2), rechaza precisión que SQL redondearía.
+    public static byte[] ComputeRetiroBrebHash(long idUsuario, decimal monto) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "breb.retiro_real.v1",
+            ["idUsuario"] = idUsuario,
+            ["monto"] = NormalizarValorExacto(monto),
+        });
+
+    public static byte[] ComputePagoCuotaWalletHash(long idUsuario, long idUtilizacion, decimal valorPago) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "cartera.pago_cuota_wallet.v1",
+            ["idUsuario"] = idUsuario,
+            ["idUtilizacion"] = idUtilizacion,
+            ["valorPago"] = NormalizarValorExacto(valorPago),
+        });
+
+    private static string NormalizarValorExacto(decimal valor)
+    {
+        if (decimal.Round(valor, 2) != valor)
+            throw new ArgumentException("El monto admite como máximo dos decimales.");
+        return NormalizarValor(valor);
+    }
+
     // Formato invariante, dos decimales fijos — evita que variaciones de
     // cultura/formato produzcan hashes distintos para el mismo valor.
     private static string NormalizarValor(decimal valor) => valor.ToString("F2", CultureInfo.InvariantCulture);

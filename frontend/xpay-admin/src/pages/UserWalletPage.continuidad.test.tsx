@@ -48,6 +48,10 @@ async function backendSimulado(input: RequestInfo | URL, init?: RequestInit): Pr
     if (ruta === '/api/breb/mi-llave') return json({ success: true, data: { idBrebLlave: 8, tipoSujeto: 'USUARIO',
       keyType: 'BCODE', keyValueMasked: '***0268', estado: 'VALIDADA', resolucionVerificadaPassport: true } });
     if (ruta === '/api/breb/mis-retiros') return json({ success: true, data: historial });
+    if (ruta.startsWith('/api/breb/retiros/real/intentos/')) {
+      const previo = resultados.get(`${retiros}:${ruta.substring(ruta.lastIndexOf('/') + 1)}`);
+      return previo ? json(previo) : new Response(JSON.stringify({ message: 'Sin resultado confirmado sintético.' }), { status: 404 });
+    }
     if (ruta === '/api/wallets/destinatario/4') return json({ success: true, data: {
       idWallet: 4, usuario: 'receptor.sintetico', nombreVisible: 'Persona sintética',
     } });
@@ -198,5 +202,50 @@ describe('Continuidad QA de Wallet con commit confirmado por el receptor simulad
     await waitFor(() => expect(intentos).toHaveLength(2));
     expect.soft(intentos[1].key).toBe(intentos[0].key);
     expect.soft(efectos.qr).toBe(1);
+  });
+
+  it('retiro: tras recargar consulta por GUID y recupera el resultado sin otro POST ni resolver la llave', async () => {
+    corte = 'TimeoutError'; const vista = mostrar('retirar-breb'); const user = userEvent.setup(); await retirar(user);
+    await screen.findByTestId('breb-real-uncertain'); const key = intentos[0].key;
+    vista.unmount(); mostrar('retirar-breb');
+    await user.click(await screen.findByRole('button', { name: 'Ver mis retiros' }));
+    expect(await screen.findByText('Retiro completado.')).toBeInTheDocument();
+    expect(intentos).toHaveLength(1); expect(efectos.banco).toBe(1); expect(resolucion).toBe(1);
+    expect(fetchSimulado.mock.calls.some(([u]) => String(u).endsWith(`/intentos/${key}`))).toBe(true);
+    expect(Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'))).toHaveLength(0);
+  });
+
+  it('retiro: GET404 tras un corte permite solo reintento explícito con la misma GUID y PIN nuevo', async () => {
+    let corteAntesDeLlegar = true;
+    fetchSimulado.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(retiros) && init?.method === 'POST' && corteAntesDeLlegar) {
+        corteAntesDeLlegar = false;
+        return Promise.reject(new TypeError('Corte antes del receptor sintético'));
+      }
+      return backendSimulado(input, init);
+    });
+    cortarPrimeraRespuesta = false;
+    const user = userEvent.setup(); mostrar('retirar-breb'); await retirar(user);
+    await screen.findByTestId('breb-real-uncertain');
+    const primerPost = fetchSimulado.mock.calls.find(([u, i]) => String(u).endsWith(retiros) && i?.method === 'POST')!;
+    const primeraKey = new Headers(primerPost[1]?.headers).get('Idempotency-Key');
+    await user.click(screen.getByRole('button', { name: 'Ver mis retiros' }));
+    expect(efectos.banco).toBe(0);
+    await user.click(await screen.findByRole('button', { name: 'Reintentar el mismo retiro' }));
+    await user.type(screen.getByLabelText(/PIN transaccional/), '258014');
+    await user.click(screen.getByRole('button', { name: 'Confirmar retiro' }));
+    await screen.findByText('Retiro completado.');
+    expect(intentos).toHaveLength(1); expect(intentos[0].key).toBe(primeraKey);
+    expect(efectos.banco).toBe(1); expect(resolucion).toBe(1);
+  });
+
+  it('sin espacio para persistir una intención no se envía ninguna transferencia', async () => {
+    mostrar('enviar');
+    const guardar = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Sin espacio sintético', 'QuotaExceededError'); });
+    try {
+      await enviar(userEvent.setup());
+      await screen.findByText('Sin espacio sintético');
+      expect(intentos).toHaveLength(0); expect(efectos.p2p).toBe(0);
+    } finally { guardar.mockRestore(); }
   });
 });
