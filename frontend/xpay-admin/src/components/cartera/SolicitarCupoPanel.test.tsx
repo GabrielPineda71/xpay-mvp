@@ -194,15 +194,88 @@ describe('Solicitud de cupo explícita', () => {
       : Promise.reject(new HttpUncertainError('timeout sintético')));
     const vista = renderPanel();
     await autorizar();
-    expect(await screen.findByRole('status')).toHaveTextContent('Estamos confirmando tu evaluación');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
     expect(screen.queryByRole('button', { name: 'Aceptar y consultar' })).not.toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Actualizar estado' }));
-    await screen.findByRole('status');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
     vista.unmount(); renderPanel();
-    await screen.findByRole('status');
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
     expect(mockPost).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(JSON.parse(sessionStorage.getItem('xpay_solicitud_cupo:11:22')!).evaluacionIntentada).toBe(true);
+  });
+
+  it('una respuesta 200 que conserva RECIBIDA informa revisión sin volver a consultar ni mostrar datos del proveedor', async () => {
+    actual = { ...RECIBIDA };
+    mockPost.mockImplementation((url: string) => url.endsWith('/autorizar-consulta-riesgo')
+      ? Promise.resolve({ idSolicitud: 71, version: TEXTO.version, resultado: 'registrada' })
+      : Promise.resolve({ ...RECIBIDA, requiereRevisionManual: false,
+        mensaje: 'No pudimos completar la evaluación. La solicitud requiere revisión.',
+        score: 'RIESGO_NO_MOSTRAR', motivo: 'MOTIVO_NO_MOSTRAR' }));
+    renderPanel();
+    await autorizar();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No pudimos confirmar el resultado. Tu solicitud necesita revisión de XPAY.'));
+    const intencion = JSON.parse(sessionStorage.getItem('xpay_solicitud_cupo:11:22')!);
+    expect(intencion.evaluacionIntentada).toBe(true);
+    expect(intencion.solicitudId).toBe(71);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Aceptar y consultar|Continuar evaluación|Reintentar solicitud|Solicitar mi cupo/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/NO_MOSTRAR|consulta reciente|seis meses/i)).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    expect(mockPost.mock.calls.map(c => c[0])).toEqual([
+      `${BASE}/solicitudes/71/autorizar-consulta-riesgo`, `${BASE}/solicitudes/71/iniciar-evaluacion`,
+    ]);
+  });
+
+  it('muestra procesamiento únicamente mientras está pendiente el POST de evaluación', async () => {
+    actual = { ...RECIBIDA };
+    let resolver!: (value: unknown) => void;
+    mockPost.mockImplementation((url: string) => url.endsWith('/autorizar-consulta-riesgo')
+      ? Promise.resolve({ idSolicitud: 71, version: TEXTO.version, resultado: 'registrada' })
+      : new Promise(resolve => { resolver = resolve; }));
+    renderPanel();
+    await autorizar();
+    expect(await screen.findByRole('status')).toHaveTextContent('Procesando tu evaluación…');
+    expect(screen.getByRole('button', { name: 'Actualizar estado' })).toBeDisabled();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+    resolver({ ...RECIBIDA, mensaje: 'La solicitud requiere revisión.' });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
+    expect(screen.queryByText('Procesando tu evaluación…')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Actualizar estado' })).toBeEnabled();
+    expect(mockPost).toHaveBeenCalledTimes(2);
+  });
+
+  it('recargar una intención enviada que sigue RECIBIDA ofrece revisión y conserva su marcador sin POST', async () => {
+    actual = { ...RECIBIDA, consentimientoRegistrado: true };
+    const intencion = { key: '11111111-1111-4111-8111-111111111111', creacionPendiente: false,
+      solicitudId: 71, evaluacionIntentada: true };
+    sessionStorage.setItem('xpay_solicitud_cupo:11:22', JSON.stringify(intencion));
+    renderPanel();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('xpay_solicitud_cupo:11:22')!)).toEqual(intencion);
+    expect(mockGet.mock.calls.map(c => c[0])).toEqual([`${BASE}/disponibilidad`, `${BASE}/mi-solicitud-actual`]);
+  });
+
+  it.each([
+    ['APROBADA', 'Tu solicitud fue aprobada.'], ['RECHAZADA', 'Tu solicitud no fue aprobada.'],
+  ])('una actualización posterior a %s muestra el resultado normal sin nuevos POST', async (estado, mensaje) => {
+    actual = { ...RECIBIDA };
+    sessionStorage.setItem('xpay_solicitud_cupo:11:22', JSON.stringify({ key: '11111111-1111-4111-8111-111111111111',
+      creacionPendiente: false, solicitudId: 71, evaluacionIntentada: true }));
+    const cupo = vi.fn();
+    renderPanel(cupo);
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Tu solicitud necesita revisión de XPAY.'));
+    actual = { ...RECIBIDA, estadoSolicitud: estado, decisionCrediticia: estado, consentimientoRegistrado: true };
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(mensaje));
+    expect(screen.queryByText(/Tu solicitud necesita revisión|Procesando tu evaluación/)).not.toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(cupo).toHaveBeenCalledTimes(estado === 'APROBADA' ? 1 : 0);
   });
 
   it.each(['CONSULTANDO_RIESGO', 'ERROR_PROVEEDOR', 'RECHAZADA', 'PENDIENTE_REVISION_MANUAL', 'APROBADA'])('%s ofrece solo actualizar estado', async estado => {
