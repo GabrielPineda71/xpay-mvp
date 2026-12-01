@@ -87,7 +87,7 @@ public sealed class ContinuidadCarteraSqlTests
     }
 
     [Fact]
-    public async Task Replay_multicuota_despues_otro_pago_reconstruye_JSON_original_y_GET_solo_titular()
+    public async Task Replay_multicuota_despues_otro_pago_conserva_recibo_original_y_GET_solo_titular()
     {
         if (!BrebContinuidadFixture.Conexion(out var cs)) return;
         await using var f = new Fixture(cs); await f.CrearPrestamoAsync(2); var key = Guid.NewGuid();
@@ -98,8 +98,8 @@ public sealed class ContinuidadCarteraSqlTests
         await using (var db = f.Abrir())
         {
             var replay = await Servicio(db).PagarCuotaWalletAsync(new(f.Utilizacion, 75_000m, PinCorrecto), f.Usuario, key);
-            Assert.True(replay.Replayed); Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(replay.Data));
-            Assert.Equal(JsonSerializer.Serialize(original), JsonSerializer.Serialize(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, key)));
+            Assert.True(replay.Replayed); AssertReciboOriginal(original, replay.Data);
+            AssertReciboOriginal(original, await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, key));
             Assert.Null(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario + 1_000_000, key));
             Assert.Null(await Servicio(db).ObtenerIntentoPagoCuotaAsync(f.Usuario, Guid.NewGuid()));
         }
@@ -109,6 +109,55 @@ public sealed class ContinuidadCarteraSqlTests
         Assert.True(row.RespuestaDataJson!.Length < 1000);
         Assert.Equal(new DateTime(9999, 12, 31, 23, 59, 59, 999), row.FechaExpiracion);
         Assert.DoesNotContain(PinCorrecto, row.RespuestaDataJson); Assert.DoesNotContain("PinHash", row.RespuestaDataJson);
+    }
+
+    // SQL DECIMAL(18,2) can return 75000.00 where the original request used
+    // 75000. Decimal record equality compares exact numeric value, not scale;
+    // no rounding/tolerance is allowed. Compare all scalar fields and every
+    // ordered cuota record, including historical saldo/state after later pays.
+    private static void AssertReciboOriginal(PagoCuotaResultDto esperado, PagoCuotaResultDto? actual)
+    {
+        Assert.NotNull(actual);
+        Assert.Equal(esperado with { CuotasAfectadas = actual.CuotasAfectadas }, actual);
+        Assert.Equal<CuotaAfectadaDto>(esperado.CuotasAfectadas, actual.CuotasAfectadas);
+    }
+
+    [Fact]
+    public void Comparacion_recibo_acepta_escala_decimal_equivalente_y_rechaza_cambio_en_cada_campo()
+    {
+        var original = new PagoCuotaResultDto(11, 22, 75000m, 100000m, 25000m, 90000m, 15000m,
+            10000m, 85000m, 74000m, 500m, 200m, 250m, 50m,
+            [new(33, 1, 49000m, 300m, 100m, 100m, 50m, 49550m, 0m, "PAGADA"),
+             new(44, 2, 25000m, 200m, 100m, 150m, 0m, 25450m, 10000m, "PARCIAL")]);
+        var otraEscala = original with { ValorPago = 75000.00m,
+            CuotasAfectadas = original.CuotasAfectadas.Select(c => c with { ValorPagado = c.ValorPagado * 1.00m }).ToList() };
+        AssertReciboOriginal(original, otraEscala);
+
+        static object Cambiado(object valor) => valor switch
+        {
+            decimal d => d + 0.01m,
+            long n => n + 1,
+            int n => n + 1,
+            string s => s + "_CAMBIADO",
+            _ => throw new InvalidOperationException("Tipo de campo del recibo sin control de comparación."),
+        };
+        foreach (var campo in typeof(PagoCuotaResultDto).GetProperties().Where(p => p.Name != nameof(PagoCuotaResultDto.CuotasAfectadas)))
+        {
+            var cambiado = original with { };
+            campo.SetValue(cambiado, Cambiado(campo.GetValue(original)!));
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReciboOriginal(original, cambiado));
+        }
+        for (var indice = 0; indice < original.CuotasAfectadas.Count; indice++)
+        foreach (var campo in typeof(CuotaAfectadaDto).GetProperties())
+        {
+            var cuotas = original.CuotasAfectadas.Select(c => c with { }).ToList();
+            campo.SetValue(cuotas[indice], Cambiado(campo.GetValue(cuotas[indice])!));
+            Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReciboOriginal(original, original with { CuotasAfectadas = cuotas }));
+        }
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReciboOriginal(original,
+            original with { CuotasAfectadas = original.CuotasAfectadas.AsEnumerable().Reverse().ToList() }));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertReciboOriginal(original,
+            original with { CuotasAfectadas = original.CuotasAfectadas.Take(1).ToList() }));
     }
 
     [Fact]
