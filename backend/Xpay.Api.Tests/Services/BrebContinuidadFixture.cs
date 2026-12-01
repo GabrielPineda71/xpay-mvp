@@ -138,7 +138,11 @@ internal sealed class BrebContinuidadFixture(string connection) : IAsyncDisposab
             await db.WalletSaldos.Where(s => s.IdWallet == Wallet).ExecuteDeleteAsync();
             await db.Wallets.Where(w => w.IdWallet == Wallet).ExecuteDeleteAsync();
         }
-        if (Usuario > 0) await db.Usuarios.Where(u => u.IdUsuario == Usuario).ExecuteDeleteAsync();
+        if (Usuario > 0)
+        {
+            await db.Auditorias.Where(a => a.IdUsuario == Usuario).ExecuteDeleteAsync();
+            await db.Usuarios.Where(u => u.IdUsuario == Usuario).ExecuteDeleteAsync();
+        }
         await db.Personas.Where(p => p.IdPersona == Persona).ExecuteDeleteAsync();
     }
 }

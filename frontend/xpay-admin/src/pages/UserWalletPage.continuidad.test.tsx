@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { UserWalletPage } from './UserWalletPage.tsx';
 import type { AuthUser } from '../auth/AuthContext.tsx';
+import { prepararIntencion } from '../utils/intencionFinanciera.ts';
 
 const usuario: AuthUser = { idUsuario: 3, idPersona: 3, usuario: 'continuidad.sintetica', estado: 'ACTIVO',
   roles: ['USUARIO_FINAL'], token: 'token-sintetico-sin-validez', requiereCambioClave: false };
@@ -52,6 +53,11 @@ async function backendSimulado(input: RequestInfo | URL, init?: RequestInit): Pr
       const previo = resultados.get(`${retiros}:${ruta.substring(ruta.lastIndexOf('/') + 1)}`);
       return previo ? json(previo) : new Response(JSON.stringify({ message: 'Sin resultado confirmado sintético.' }), { status: 404 });
     }
+    if (ruta.startsWith('/api/wallets/intentos/')) {
+      const partes = ruta.split('/');
+      const previo = resultados.get(`${partes[4] === 'transferencia' ? p2p : qr}:${partes[5]}`);
+      return previo ? json(previo) : new Response(JSON.stringify({ message: 'Sin resultado confirmado sintético.' }), { status: 404 });
+    }
     if (ruta === '/api/wallets/destinatario/4') return json({ success: true, data: {
       idWallet: 4, usuario: 'receptor.sintetico', nombreVisible: 'Persona sintética',
     } });
@@ -85,7 +91,7 @@ async function backendSimulado(input: RequestInfo | URL, init?: RequestInit): Pr
       data = { idBrebRetiro: retiroLocal, valor: monto, moneda: 'COP', estado: 'LIQUIDADO',
         fechaSolicitud: '2026-11-30T23:00:00Z', referenciaInterna: `REF-SINTETICA-${retiroLocal}` };
       historial.push(data);
-    } else if (ruta === p2p) { efectos.p2p++; data = { idTransaccion: efectos.p2p, valor: monto }; }
+    } else if (ruta === p2p) { efectos.p2p++; data = { idTransaccion: efectos.p2p, idWalletOrigen: 2, idWalletDestino: 4, valor: monto }; }
     else { efectos.qr++; data = { idVentaQr: efectos.qr, valor: monto }; }
     const respuesta = { success: true, data };
     resultados.set(identificador, respuesta);
@@ -247,5 +253,97 @@ describe('Continuidad QA de Wallet con commit confirmado por el receptor simulad
       await screen.findByText('Sin espacio sintético');
       expect(intentos).toHaveLength(0); expect(efectos.p2p).toBe(0);
     } finally { guardar.mockRestore(); }
+  });
+
+  it('una intención de otra pestaña creada después de abrir Wallet bloquea el envío y ofrece consultar', async () => {
+    mostrar('enviar');
+    await screen.findByText('Otras opciones');
+    expect(screen.queryByRole('button', { name: 'Consultar transferencia pendiente' })).not.toBeInTheDocument();
+    const pendiente = await prepararIntencion(usuario, p2p, { idWalletDestino: 4, valor: 7000,
+      descripcion: 'Enviado a receptor.sintetico — Wallet #4', usuarioDestinoEsperado: 'receptor.sintetico' });
+    await enviar(userEvent.setup());
+    expect(await screen.findByRole('button', { name: 'Consultar transferencia pendiente' })).toBeInTheDocument();
+    expect(await screen.findByText('Hay una operación pendiente. Revisa su estado antes de cambiar los datos.')).toBeInTheDocument();
+    expect(intentos).toHaveLength(0); expect(efectos.p2p).toBe(0);
+    expect(fetchSimulado.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    const journal = Object.keys(localStorage).find(k => k.startsWith('xpay_operacion_pendiente:'))!;
+    expect(JSON.parse(localStorage.getItem(journal)!).key).toBe(pendiente.intencion.key);
+  });
+
+  it('P2P: tras perder la respuesta y recargar recupera el comprobante por GET sin reconstruir destinatario ni descripción', async () => {
+    const user = userEvent.setup(); const vista = mostrar('enviar'); await enviar(user);
+    await waitFor(() => expect(intentos).toHaveLength(1));
+    const key = intentos[0].key;
+    const journal = Object.keys(localStorage).find(k => k.startsWith('xpay_operacion_pendiente:'))!;
+    expect(localStorage.getItem(journal)).not.toContain('receptor.sintetico');
+    vista.unmount(); mostrar('enviar'); fetchSimulado.mockClear();
+    expect(screen.queryByRole('dialog', { name: /Escanea/ })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Consultar transferencia pendiente' }));
+    expect(await screen.findByRole('dialog', { name: 'Transferencia exitosa' })).toHaveTextContent('Wallet #4');
+    expect(intentos).toHaveLength(1); expect(efectos.p2p).toBe(1);
+    expect(fetchSimulado.mock.calls.some(([u]) => String(u).endsWith(`/api/wallets/intentos/transferencia/${key}`))).toBe(true);
+    expect(fetchSimulado.mock.calls.some(([u]) => String(u).includes('/destinatario/'))).toBe(false);
+    expect(fetchSimulado.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(localStorage.getItem(journal)).toBeNull();
+  });
+
+  it('QR: tras recargar recupera el comprobante por GET sin escanear de nuevo ni repetir el pago', async () => {
+    const user = userEvent.setup(); const vista = mostrar('pagar'); await pagar(user);
+    await waitFor(() => expect(intentos).toHaveLength(1)); const key = intentos[0].key;
+    vista.unmount(); mostrar('pagar'); fetchSimulado.mockClear();
+    expect(screen.queryByRole('dialog', { name: /Escanea/ })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: 'Consultar pago QR pendiente' }));
+    expect(await screen.findByText('✓ Pago realizado')).toBeInTheDocument();
+    expect(intentos).toHaveLength(1); expect(efectos.qr).toBe(1);
+    expect(fetchSimulado.mock.calls.some(([u]) => String(u).endsWith(`/api/wallets/intentos/qr/${key}`))).toBe(true);
+    expect(fetchSimulado.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'))).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Hacer otro pago' }));
+    await pagar(user);
+    expect(intentos).toHaveLength(2); expect(intentos[1].key).not.toBe(key); expect(efectos.qr).toBe(2);
+  });
+
+  it('GET404 de transferencia conserva intención e indica consultar, mismos datos o contactar a XPAY sin enviar', async () => {
+    const user = userEvent.setup(); mostrar('enviar'); await enviar(user);
+    await waitFor(() => expect(intentos).toHaveLength(1)); resultados.clear(); fetchSimulado.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Consultar transferencia pendiente' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('contacta a XPAY');
+    expect(intentos).toHaveLength(1); expect(efectos.p2p).toBe(1);
+    expect(fetchSimulado.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    expect(Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'))).toHaveLength(1);
+  });
+
+  it('retiro: una resolución vencida después de GET404 se renueva explícitamente conservando GUID y monto', async () => {
+    let numeroPost = 0;
+    fetchSimulado.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(retiros) && init?.method === 'POST') {
+        numeroPost++;
+        if (numeroPost === 1) return Promise.reject(new TypeError('Corte antes del receptor sintético'));
+        if (numeroPost === 2) return Promise.resolve(new Response(JSON.stringify({ codigo: 'RESOLUCION_VENCIDA', message: 'Resolución sintética vencida.' }), { status: 400 }));
+      }
+      return backendSimulado(input, init);
+    });
+    cortarPrimeraRespuesta = false;
+    const user = userEvent.setup(); const vista = mostrar('retirar-breb'); await retirar(user);
+    await screen.findByTestId('breb-real-uncertain'); vista.unmount(); mostrar('retirar-breb');
+    await user.click(await screen.findByRole('button', { name: 'Ver mis retiros' }));
+    await user.click(await screen.findByRole('button', { name: 'Reintentar el mismo retiro' }));
+    await user.type(screen.getByLabelText(/PIN transaccional/), '258014');
+    await user.click(screen.getByRole('button', { name: 'Confirmar retiro' }));
+    await user.click(await screen.findByRole('button', { name: 'Volver a verificar mi llave' }));
+    await user.type(screen.getByPlaceholderText(/Escríbela igual que al registrarla/), 'llave-sintetica');
+    await user.click(screen.getByRole('button', { name: 'Verificar mi llave' }));
+    expect(await screen.findByTestId('breb-real-confirm')).toHaveTextContent('$ 5.000');
+    expect(numeroPost).toBe(2); expect(efectos.banco).toBe(0);
+    expect(screen.queryByRole('button', { name: 'Continuar' })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText(/PIN transaccional/), '258014');
+    await user.click(screen.getByRole('button', { name: 'Confirmar retiro' }));
+    await screen.findByText('Retiro completado.');
+    const posts = fetchSimulado.mock.calls.filter(([u, init]) => String(u).endsWith(retiros) && init?.method === 'POST');
+    expect(posts).toHaveLength(3);
+    expect(new Set(posts.map(([, init]) => new Headers(init?.headers).get('Idempotency-Key'))).size).toBe(1);
+    expect(posts.every(([, init]) => JSON.parse(String(init?.body)).Monto === 5000)).toBe(true);
+    expect(efectos.banco).toBe(1); expect(resolucion).toBe(2);
+    expect(Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'))).toHaveLength(0);
   });
 });

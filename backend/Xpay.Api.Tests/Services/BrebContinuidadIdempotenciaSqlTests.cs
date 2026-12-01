@@ -226,6 +226,31 @@ public sealed class BrebContinuidadIdempotenciaSqlTests
     }
 
     [Fact]
+    public async Task Resolucion_vencida_devuelve_codigo_y_renovarla_permite_la_misma_GUID_sin_duplicar_reservas()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new BrebContinuidadFixture(cs); await f.SembrarAsync();
+        var provider = new BrebContinuidadPaymentFake(); var key = Guid.NewGuid();
+        await using (var db = f.Abrir())
+        {
+            var expired = DateTime.UtcNow.AddHours(-1);
+            await db.PassportBrebLlaves.Where(l => l.IdBrebLlave == f.Llave)
+                .ExecuteUpdateAsync(s => s.SetProperty(l => l.PassportResolutionExpiresAtUtc, expired));
+            var response = Assert.IsType<BadRequestObjectResult>(await Controller(f, db, provider, key).SolicitarRetiroReal(new() { Monto = 100m }));
+            Assert.Equal("RESOLUCION_VENCIDA", JsonSerializer.SerializeToElement(response.Value).GetProperty("codigo").GetString());
+            Assert.False(await db.PassportBrebRetiros.AnyAsync(r => r.IdUsuario == f.Usuario));
+            Assert.False(await db.WalletIdempotencias.AnyAsync(i => i.IdUsuario == f.Usuario));
+        }
+        await f.NuevaResolucionSinteticaAsync();
+        await using (var db = f.Abrir())
+        {
+            var result = Datos(Assert.IsType<OkObjectResult>(await Controller(f, db, provider, key).SolicitarRetiroReal(new() { Monto = 100m })));
+            await AssertUnaReservaAsync(f, key, result.GetProperty("idBrebRetiro").GetInt64());
+        }
+        Assert.Equal(1, provider.Creates); Assert.Equal(1, provider.Payments);
+    }
+
+    [Fact]
     public async Task Header_GUID_ausente_vacio_invalido_o_multiple_no_crea_retiro()
     {
         if (!BrebContinuidadFixture.Conexion(out var cs)) return;

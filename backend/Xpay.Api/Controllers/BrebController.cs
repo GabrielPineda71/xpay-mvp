@@ -680,6 +680,8 @@ public class BrebController : ControllerBase
         { return StatusCode(503, new { success = false, message = ex.Message }); }
         catch (ArgumentException ex)
         { return BadRequest(new { success = false, message = ex.Message }); }
+        catch (BrebPaymentRequestBuilder.ResolutionExpiradaException ex)
+        { return BadRequest(new { success = false, codigo = "RESOLUCION_VENCIDA", message = ex.Message }); }
         catch (Xpay.Api.Exceptions.OperacionFinancieraBloqueadaException ex)
         {
             // Piloto PROD — pausa/configuración → 503; tope o límite diario XPAY → 400.
