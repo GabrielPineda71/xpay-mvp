@@ -4,6 +4,7 @@ using Xpay.Api.Data;
 using Xpay.Api.DTOs;
 using Xpay.Api.Models;
 using Xpay.Api.Services;
+using Xpay.Api.Common;
 using Xunit;
 
 namespace Xpay.Api.Tests.Services;
@@ -23,6 +24,7 @@ public sealed class LibranzaAnticipoMultipleTests
 {
     private const string EnvConnString = "ConnectionStrings__XpayConnection";
     private const string FechaSimulada = "2026-10-17";
+    private const string ClaveSintetica = "Libranza-Continuidad-QA-2026!", Pin = "258013";
 
     // A + B + C + D — varios anticipos del mismo corte hasta agotar el cupo
     // exactamente; el siguiente se rechaza por cupo, no por cantidad.
@@ -96,7 +98,9 @@ public sealed class LibranzaAnticipoMultipleTests
         var svc = new LibranzaAnticipoService(ctx, NullLogger<LibranzaAnticipoService>.Instance,
             new Xpay.Api.Common.ControlOperacionesFinancieras(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Xpay.Api.Tests.Common.AmbienteXpayTests.Ambiente("QA")));
         var req = new SolicitarAnticipoRequest { ValorSolicitado = valor, FechaSimulada = FechaSimulada };
-        var r = await svc.SolicitarAnticipoAsync(s.IdUsuario, req, Guid.NewGuid());
+        var autenticacion = await PruebaPinTransaccional.AutenticarAsync(ctx, s.IdUsuario, Pin);
+        Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
+        var r = await svc.SolicitarAnticipoAsync(s.IdUsuario, req, Guid.NewGuid(), autenticacion.Prueba!);
         return r.Data;
     }
 
@@ -162,7 +166,7 @@ public sealed class LibranzaAnticipoMultipleTests
             {
                 IdPersona = persona.IdPersona,
                 NombreUsuario = $"multiant_{sufijo}",
-                PasswordHash = "x",
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(ClaveSintetica, 4),
                 Estado = "ACTIVO",
                 FechaCreacion = ahora,
             };
@@ -257,6 +261,8 @@ public sealed class LibranzaAnticipoMultipleTests
             });
             await ctx.SaveChangesAsync();
 
+            await new PinTransaccionalService(ctx).CrearAsync(usuario.IdUsuario,
+                new() { ClaveActual = ClaveSintetica, Pin = Pin, ConfirmacionPin = Pin });
             return new SembradoEmpleado
             {
                 IdUsuario = usuario.IdUsuario,
@@ -329,7 +335,11 @@ public sealed class LibranzaAnticipoMultipleTests
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.wallets WHERE id_wallet = {id}");
             }
             foreach (var id in creados.Usuarios)
+            {
+                await ctx.Auditorias.Where(a => a.IdUsuario == id).ExecuteDeleteAsync();
+                await ctx.PinesTransaccionales.Where(p => p.IdUsuario == id).ExecuteDeleteAsync();
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.usuarios WHERE id_usuario = {id}");
+            }
             foreach (var id in creados.Personas)
                 await ctx.Database.ExecuteSqlAsync($"DELETE FROM dbo.personas WHERE id_persona = {id}");
         }

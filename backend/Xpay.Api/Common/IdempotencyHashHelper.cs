@@ -61,7 +61,7 @@ public static class IdempotencyHashHelper
         {
             ["op"] = "libranza.anticipo_desembolso.v1",
             ["idUsuario"] = idUsuario,
-            ["valorSolicitado"] = NormalizarValor(valorSolicitado),
+            ["valorSolicitado"] = NormalizarValorExacto(valorSolicitado),
             ["fechaSimulada"] = NormalizarTexto(fechaSimulada),
         });
 

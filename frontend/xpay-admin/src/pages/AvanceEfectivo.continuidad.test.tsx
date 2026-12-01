@@ -88,17 +88,28 @@ afterEach(() => vi.unstubAllGlobals());
 const journals = () => Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'));
 const mostrarAvance = (entrada = '/') => render(<MemoryRouter initialEntries={[entrada]}><MiCarteraOrdinariaPage /></MemoryRouter>);
 async function simularAvance(valor = 5000) {
-  fireEvent.click(await screen.findByRole('button', { name: 'Desembolsar a mi Wallet' }));
+  const modo = await screen.findByRole('button', { name: 'Desembolsar a mi Wallet' });
+  if (modo.getAttribute('aria-pressed') !== 'true') fireEvent.click(modo);
   fireEvent.change(screen.getByPlaceholderText('Ej: 500000'), { target: { value: String(valor) } });
   await waitFor(() => expect(screen.getByRole('button', { name: 'Simular' })).toBeEnabled());
   fireEvent.click(screen.getByRole('button', { name: 'Simular' }));
   await screen.findByRole('button', { name: 'Desembolsar a Wallet' });
 }
 async function confirmarAvance() {
-  fireEvent.click(screen.getByRole('checkbox'));
-  fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Desembolsar a Wallet' }));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Desembolsando…' })).not.toBeInTheDocument());
+  const casilla = screen.getByRole('checkbox') as HTMLInputElement;
+  const pin = screen.getByLabelText(/PIN transaccional/);
+  fireEvent.click(casilla);
+  fireEvent.change(pin, { target: { value: '258014' } });
+  const confirmar = screen.getByRole('button', { name: 'Desembolsar a Wallet' });
+  // La presencia del botón no implica que la migración/readiness haya terminado.
+  await waitFor(() => expect(confirmar).toBeEnabled());
+  fireEvent.click(confirmar);
+  // Una consulta negativa del spinner podía resolver antes de un clic ignorado.
+  // Esperamos el cierre de la confirmación o el reset de sus controles reales.
+  await waitFor(() => {
+    if (document.body.contains(casilla)) expect(casilla).not.toBeChecked();
+    if (document.body.contains(pin)) expect(pin).toHaveValue('');
+  });
 }
 async function seleccionarCliente() {
   fireEvent.change(await screen.findByLabelText('Buscar usuario por documento, celular o usuario'), { target: { value: 'cliente.sintetico' } });

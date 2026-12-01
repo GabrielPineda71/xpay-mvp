@@ -231,20 +231,24 @@ public sealed class FechaOperacionLibranzaTests
         => LlegoAlServicio(await Controller(AmbienteXpayTests.Ambiente("Production")).GetMiCupo(null));
 
     [Fact]
-    public async Task Produccion_SolicitarAnticipo_sin_fecha_continua_al_servicio_con_null()
+    public async Task Produccion_SolicitarAnticipo_sin_fecha_conserva_null_y_exige_prueba_PIN()
     {
         var req = new SolicitarAnticipoRequest { ValorSolicitado = 1000m, FechaSimulada = null };
 
-        LlegoAlServicio(await Controller(AmbienteXpayTests.Ambiente("Production")).SolicitarAnticipo(req));
+        var resultado = Assert.IsType<ObjectResult>(await Controller(AmbienteXpayTests.Ambiente("Production")).SolicitarAnticipo(req));
+        Assert.Equal(428, resultado.StatusCode);
+        Assert.Equal("PIN_REQUERIDO", resultado.Value!.GetType().GetProperty("codigo")!.GetValue(resultado.Value));
         Assert.Null(req.FechaSimulada);
     }
 
     [Fact]
-    public async Task No_productivo_SolicitarAnticipo_fecha_valida_continua_al_servicio_en_ISO()
+    public async Task No_productivo_SolicitarAnticipo_fecha_valida_conserva_ISO_y_exige_prueba_PIN()
     {
         var req = new SolicitarAnticipoRequest { ValorSolicitado = 1000m, FechaSimulada = "2026-01-15" };
 
-        LlegoAlServicio(await Controller(AmbienteXpayTests.Ambiente("QA")).SolicitarAnticipo(req));
+        var resultado = Assert.IsType<ObjectResult>(await Controller(AmbienteXpayTests.Ambiente("QA")).SolicitarAnticipo(req));
+        Assert.Equal(428, resultado.StatusCode);
+        Assert.Equal("PIN_REQUERIDO", resultado.Value!.GetType().GetProperty("codigo")!.GetValue(resultado.Value));
         Assert.Equal("2026-01-15", req.FechaSimulada);
     }
 

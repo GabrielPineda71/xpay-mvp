@@ -36,6 +36,7 @@ public sealed class IdempotencyHashContinuidadTests
         Assert.Throws<ArgumentException>(() => IdempotencyHashHelper.ComputePagoQrHash(100, 200, "QR-test", monto, "test"));
         Assert.Throws<ArgumentException>(() => IdempotencyHashHelper.ComputeCompraQrCupoHash(100, "QR-test", monto, 12, "MENSUAL"));
         Assert.Throws<ArgumentException>(() => IdempotencyHashHelper.ComputeRecargaEfectivoComercioHash(100, 200, monto, "test"));
+        Assert.Throws<ArgumentException>(() => IdempotencyHashHelper.ComputeAnticipoLibranzaHash(100, monto, null));
     }
 
     [Fact]

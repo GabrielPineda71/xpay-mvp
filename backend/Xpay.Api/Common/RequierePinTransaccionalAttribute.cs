@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Xpay.Api.DTOs;
 using Xpay.Api.Services;
+using Xpay.Api.Data;
 
 namespace Xpay.Api.Common;
 
@@ -14,7 +15,7 @@ namespace Xpay.Api.Common;
 // Fail-closed: sin argumento IConPinTransaccional, sin idUsuario en el token o
 // sin PinTransaccionalService registrado, la action no se ejecuta.
 [AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = true)]
-public sealed class RequierePinTransaccionalAttribute : Attribute, IAsyncActionFilter
+public sealed class RequierePinTransaccionalAttribute(bool conPrueba = false) : Attribute, IAsyncActionFilter
 {
     internal const string MensajeRequerido     = "Ingresa tu PIN transaccional de 6 dígitos.";
     internal const string MensajeActualizacion = "Actualiza tu PIN transaccional a 6 dígitos en Perfil antes de operar.";
@@ -39,7 +40,20 @@ public sealed class RequierePinTransaccionalAttribute : Attribute, IAsyncActionF
 
         var pin = cuerpo.Pin;
         cuerpo.Pin = null;
-        var v = await servicio.VerificarAsync(idUsuario, pin, context.HttpContext.RequestAborted);
+        VerificacionPin v;
+        if (conPrueba)
+        {
+            var db = context.HttpContext.RequestServices.GetService(typeof(XpayDbContext)) as XpayDbContext;
+            if (db is null)
+            {
+                context.Result = Respuesta(StatusCodes.Status500InternalServerError, "PIN_CONFIGURACION", "Error interno validando el PIN.");
+                return;
+            }
+            var autenticacion = await PruebaPinTransaccional.AutenticarAsync(db, idUsuario, pin, context.HttpContext.RequestAborted);
+            v = autenticacion.Verificacion;
+            autenticacion.Prueba?.Guardar(context.HttpContext);
+        }
+        else v = await servicio.VerificarAsync(idUsuario, pin, context.HttpContext.RequestAborted);
 
         var audit = context.HttpContext.RequestServices.GetService(typeof(AuditLogService)) as AuditLogService;
         if (v.Resultado != ResultadoPin.Correcto)

@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { get, post, ApiError } from '../api/client.ts';
+import { actorSesionFinanciero, prepararIntencion, migrarAnticipoLegado, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
+  type ActorFinanciero, type IntentoFinanciero, type IntencionFinanciera } from '../utils/intencionFinanciera.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
 
@@ -65,56 +67,7 @@ function estadoBadge(e: string) {
   return <span className={`badge ${cls}`}>{e}</span>;
 }
 
-// P0 anticipo - Idempotency-Key por intencion de desembolso (mismo patron
-// que XPAY-712 en MiCarteraOrdinariaPage). La clave es un UUID opaco: no
-// contiene usuario, documento, wallet, convenio ni monto.
-const ANTICIPO_IDEM_STORAGE = 'xpay_libranza_anticipo_idempotency';
-
-interface AnticipoIdem {
-  key: string;
-  intencion: string;
-}
-
-// Respaldo si sessionStorage no esta disponible: la clave sobrevive a los
-// reintentos dentro de esta ejecucion de la app (no a una recarga).
-let anticipoIdemMemoria: AnticipoIdem | null = null;
-
-function claveAnticipo(intencion: string): string {
-  try {
-    const raw = sessionStorage.getItem(ANTICIPO_IDEM_STORAGE);
-    const guardada = raw ? (JSON.parse(raw) as Partial<AnticipoIdem>) : null;
-    if (guardada && guardada.intencion === intencion && guardada.key) {
-      anticipoIdemMemoria = {
-        key: guardada.key,
-        intencion: guardada.intencion,
-      };
-      return guardada.key;
-    }
-  } catch {
-    // sin storage o valor corrupto: se consulta el respaldo en memoria
-  }
-  if (anticipoIdemMemoria && anticipoIdemMemoria.intencion === intencion) {
-    return anticipoIdemMemoria.key;
-  }
-  const key = crypto.randomUUID();
-  const nueva: AnticipoIdem = { key, intencion };
-  anticipoIdemMemoria = nueva;
-  try {
-    sessionStorage.setItem(ANTICIPO_IDEM_STORAGE, JSON.stringify(nueva));
-  } catch {
-    // sin storage: la clave queda solo en memoria
-  }
-  return key;
-}
-
-function olvidarClaveAnticipo(): void {
-  anticipoIdemMemoria = null;
-  try {
-    sessionStorage.removeItem(ANTICIPO_IDEM_STORAGE);
-  } catch {
-    // sin storage
-  }
-}
+const ANTICIPO_RUTA = '/api/libranza/cliente/anticipos';
 
 export function MiWalletLibranzaPage() {
   const [fecha, setFecha]             = useState('');
@@ -128,11 +81,35 @@ export function MiWalletLibranzaPage() {
   const [solicErr, setSolicErr]       = useState<string | null>(null);
   const [solicOk, setSolicOk]         = useState<AnticipoResponse | null>(null);
   const [tab, setTab]                 = useState<'cupo' | 'historial'>('cupo');
+  const actorRef = useRef<ActorFinanciero | null>(null);
+  const [pendiente, setPendiente] = useState<IntencionFinanciera | null>(() => {
+    try { actorRef.current = actorSesionFinanciero(); return intencionPendiente(actorRef.current, ANTICIPO_RUTA); }
+    catch { return null; }
+  });
+  const [listo, setListo] = useState(false);
+  const [continuidadError, setContinuidadError] = useState('');
+  const [consultando, setConsultando] = useState(false);
+  const [consultaError, setConsultaError] = useState('');
+
+  useEffect(() => {
+    let vigente = true;
+    void (async () => {
+      try {
+        const actor = actorRef.current ?? actorSesionFinanciero();
+        const anterior = await migrarAnticipoLegado(actor);
+        if (vigente) { setPendiente(anterior); setListo(true); }
+      } catch (err) {
+        if (vigente) setContinuidadError(err instanceof Error ? err.message
+          : 'No pudimos recuperar el anticipo anterior. Contacta a XPAY antes de solicitar otro.');
+      }
+    })();
+    return () => { vigente = false; };
+  }, []);
 
   useEffect(() => { loadCupo(); }, []);
 
   async function loadCupo(f?: string) {
-    setLoading(true); setError(null); setSolicOk(null);
+    setLoading(true); setError(null);
     try {
       const url = `/api/libranza/cliente/mi-cupo${f ? `?fecha=${f}` : ''}`;
       const r = await get<ApiOk<MiCupo>>(url);
@@ -144,62 +121,85 @@ export function MiWalletLibranzaPage() {
 
   async function solicitarAnticipo(e: React.FormEvent) {
     e.preventDefault();
-    if (enCursoRef.current) return;
+    if (enCursoRef.current || !listo) return;
     const v = Number(valor);
     if (!Number.isFinite(v) || v <= 0) { setSolicErr('Ingresa un valor numérico.'); return; }
-    // PIN transaccional: el backend lo verifica (5 intentos y bloqueo).
     if (!esPinValido(pin)) { setSolicErr(MENSAJE_FORMATO_PIN); return; }
-    if (cupo?.corteVigente && v > cupo.corteVigente.cupoDisponible) {
-      setSolicErr(`El valor supera tu cupo disponible (${fmt(cupo.corteVigente.cupoDisponible)}).`);
-      return;
-    }
-    // P0 anticipo - misma intencion => misma Idempotency-Key.
-    const intencion = `${v.toFixed(2)}|${fecha}`;
-    enCursoRef.current = true;
-    const key = claveAnticipo(intencion);
-    setSolicitando(true); setSolicErr(null); setSolicOk(null);
+    const fechaNormalizada = fecha.trim() || null;
+    let intento: IntentoFinanciero | null = null;
+    enCursoRef.current = true; setSolicitando(true); setSolicErr(null); setSolicOk(null);
     try {
-      const r = await post<ApiOk<AnticipoResponse>>(
-        '/api/libranza/cliente/anticipos',
-        {
-          valorSolicitado: v,
-          ...(fecha ? { fechaSimulada: fecha } : {}),
-          pin,
-        },
-        { 'Idempotency-Key': key },
-      );
-      olvidarClaveAnticipo();
-      setSolicOk(r.data);
-      setValor('');
-      await loadCupo(fecha || undefined);
-    } catch (err: unknown) {
-      // P0 F.3 - fail-closed: solo un 4xx HTTP demostrado es rechazo definitivo
-      // y libera la clave; todo lo demas es incierto y la conserva.
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-        olvidarClaveAnticipo();
-        setSolicErr(err.message);
-      } else {
-        setSolicErr('No pudimos confirmar si el anticipo se procesó. Revisa tu cupo e historial. Si reintentas el mismo valor y fecha, XPAY reutilizará la misma operación para evitar un desembolso duplicado.');
-        await loadCupo(fecha || undefined);
+      if (!actorRef.current) throw new Error('Vuelve a ingresar antes de solicitar el anticipo.');
+      intento = await prepararIntencion(actorRef.current, ANTICIPO_RUTA, { valorSolicitado: v, fechaSimulada: fechaNormalizada });
+      setPendiente(intento.intencion);
+      // En un reintento el cupo pudo bajar por la operación original. El
+      // servidor reproduce su recibo y mantiene los controles del convenio.
+      if (!intento.recuperado && cupo?.corteVigente && v > cupo.corteVigente.cupoDisponible) {
+        finalizarIntencion(actorRef.current, intento.intencion); setPendiente(null);
+        throw new Error(`El valor supera tu cupo disponible (${fmt(cupo.corteVigente.cupoDisponible)}).`);
       }
-    } finally {
-      enCursoRef.current = false;
-      setSolicitando(false);
-      setPin('');
-    }
+      const r = await post<ApiOk<AnticipoResponse>>(ANTICIPO_RUTA,
+        { valorSolicitado: v, ...(fechaNormalizada ? { fechaSimulada: fechaNormalizada } : {}), pin },
+        cabecerasFinancieras(actorRef.current, intento.intencion));
+      if (!r.success || !Number.isSafeInteger(r.data?.idAnticipo) || r.data.idAnticipo <= 0 || r.data.valorSolicitado !== intento.intencion.importe)
+        throw new Error('No pudimos confirmar el anticipo. Consulta la operación pendiente antes de repetirla.');
+      finalizarIntencion(actorRef.current, intento.intencion); setPendiente(null); setSolicOk(r.data); setValor('');
+      await loadCupo(fechaNormalizada || undefined);
+    } catch (err: unknown) {
+      if (actorRef.current) {
+        try { setPendiente(intencionPendiente(actorRef.current, ANTICIPO_RUTA)); } catch { /* conservar */ }
+      }
+      // Un PIN/permiso rechazado al reintentar no demuestra que el POST
+      // original falló. Sólo se libera un rechazo definitivo del intento nuevo.
+      if (intento && !intento.recuperado && err instanceof ApiError && [400, 403, 404, 422, 423, 428].includes(err.status) && actorRef.current) {
+        try { finalizarIntencion(actorRef.current, intento.intencion); setPendiente(null); } catch { /* conservar */ }
+      }
+      setSolicErr(err instanceof Error ? err.message : 'No pudimos confirmar el anticipo. Consulta su estado antes de repetirlo.');
+    } finally { enCursoRef.current = false; setSolicitando(false); setPin(''); }
+  }
+
+  async function recuperarAnticipo() {
+    if (!actorRef.current || !pendiente || enCursoRef.current) return;
+    enCursoRef.current = true; setConsultando(true); setConsultaError('');
+    try {
+      const r = await get<ApiOk<AnticipoResponse>>(`${ANTICIPO_RUTA}/intentos/${pendiente.key}`);
+      if (!r.success || !Number.isSafeInteger(r.data?.idAnticipo) || r.data.idAnticipo <= 0 || r.data.valorSolicitado !== pendiente.importe)
+        throw new Error('No pudimos confirmar el recibo del anticipo.');
+      finalizarIntencion(actorRef.current, pendiente); setPendiente(null); setSolicOk(r.data); setPin(''); setValor('');
+      await loadCupo(fecha.trim() || undefined);
+    } catch (err) {
+      setConsultaError(err instanceof ApiError && err.status === 404
+        ? 'Aún no hay un resultado confirmado. Consulta de nuevo o reintenta el mismo valor y fecha. Si no los recuerdas, contacta a XPAY.'
+        : 'No pudimos consultar el anticipo. Conservamos tu operación pendiente; no solicites uno diferente.');
+    } finally { enCursoRef.current = false; setConsultando(false); }
   }
 
   return (
     <div className="page">
       <h2>Anticipo de Nómina</h2>
+      {continuidadError && <p role="alert">{continuidadError}</p>}
+      {pendiente && <section className="info-section" aria-label="Anticipo pendiente">
+        <p>Hay un anticipo pendiente de confirmar. Consulta su resultado antes de solicitar otro.</p>
+        <button type="button" disabled={solicitando || consultando} onClick={() => void recuperarAnticipo()}>
+          {consultando ? 'Consultando...' : 'Consultar anticipo pendiente'}
+        </button>
+        {consultaError && <p role="alert">{consultaError}</p>}
+      </section>}
+      {solicErr && <div className="msg-error" role="alert">{solicErr}</div>}
+      {solicOk && <section role="status" className="info-section">
+        <strong>Anticipo #{solicOk.idAnticipo} confirmado</strong><br />
+        Valor neto en wallet: {fmt(solicOk.valorNetoDesembolsado)}<br />
+        Comisión: {fmt(solicOk.valorComision)} + IVA: {fmt(solicOk.valorIva)}<br />
+        Total a cobrar el {solicOk.fechaPagoProgramada}: <strong>{fmt(solicOk.valorTotalACobrar)}</strong>
+      </section>}
 
-      {/* Simulated date selector — solo QA: el backend ignora la fecha simulada en productivo. */}
+      {/* Simulated date selector — solo QA: el backend rechaza la fecha simulada en productivo. */}
       <SoloQa>
       <div style={{ marginBottom: '1rem', padding: '0.75rem', background: '#fefce8', border: '1px solid #fde68a', borderRadius: '0.5rem', display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
         <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#92400e' }}>Fecha simulada QA:</span>
-        <input type="date" value={fecha} onChange={e => setFecha(e.target.value)}
+        <input type="date" disabled={solicitando || consultando} value={fecha} onChange={e => setFecha(e.target.value)}
           style={{ padding: '0.3rem 0.6rem', border: '1px solid #fcd34d', borderRadius: '0.375rem', fontSize: '0.85rem' }} />
-        <button onClick={() => loadCupo(fecha || undefined)}
+        <button disabled={solicitando || consultando} onClick={() => loadCupo(fecha || undefined)}
           style={{ padding: '0.3rem 0.75rem', background: '#d97706', color: '#fff', border: 'none', borderRadius: '0.375rem', cursor: 'pointer', fontSize: '0.82rem', fontWeight: 600 }}>
           Cargar
         </button>
@@ -282,17 +282,17 @@ export function MiWalletLibranzaPage() {
                   </div>
 
                   {/* Solicitar anticipo */}
-                  {cupo.corteVigente.cupoDisponible > 0 && (
+                  {(cupo.corteVigente.cupoDisponible > 0 || pendiente) && (
                     <div style={{ marginTop: '1rem', padding: '0.75rem', background: '#fff', borderRadius: '0.5rem', border: '1px solid #bfdbfe' }}>
                       <h4 style={{ margin: '0 0 0.75rem', color: '#1e40af' }}>Solicitar anticipo</h4>
                       <form onSubmit={solicitarAnticipo} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                         <div>
-                          <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 500, marginBottom: '0.2rem' }}>
+                          <label htmlFor="anticipo-valor" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 500, marginBottom: '0.2rem' }}>
                             Valor (máx. {fmt(cupo.corteVigente.cupoDisponible)})
                           </label>
                           <input
-                            type="number" inputMode="numeric" min="1000" step="1000"
-                            value={valor}
+                            id="anticipo-valor" type="number" inputMode="numeric" min="1000" step="1000"
+                            value={valor} disabled={solicitando || consultando}
                             onChange={e => setValor(e.target.value)}
                             placeholder="100000"
                             style={{ padding: '0.35rem 0.6rem', border: '1px solid #93c5fd', borderRadius: '0.375rem', fontSize: '0.9rem', width: '180px' }}
@@ -311,20 +311,11 @@ export function MiWalletLibranzaPage() {
                             style={{ padding: '0.35rem 0.6rem', border: '1px solid #93c5fd', borderRadius: '0.375rem', fontSize: '0.9rem', width: '140px' }}
                           />
                         </div>
-                        <button type="submit" disabled={solicitando || !esPinValido(pin)}
+                        <button type="submit" disabled={!listo || solicitando || consultando || !esPinValido(pin)}
                           style={{ padding: '0.4rem 1rem', background: '#1e40af', color: '#fff', border: 'none', borderRadius: '0.375rem', cursor: 'pointer', fontWeight: 600, opacity: solicitando ? 0.7 : 1 }}>
                           {solicitando ? 'Solicitando...' : 'Solicitar anticipo'}
                         </button>
                       </form>
-                      {solicErr && <div className="msg-error" style={{ marginTop: '0.5rem' }}>{solicErr}</div>}
-                      {solicOk && (
-                        <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '0.5rem', fontSize: '0.85rem', color: '#166534' }}>
-                          <strong>Anticipo #{solicOk.idAnticipo} desembolsado</strong><br />
-                          Valor neto en wallet: {fmt(solicOk.valorNetoDesembolsado)}<br />
-                          Comisión: {fmt(solicOk.valorComision)} + IVA: {fmt(solicOk.valorIva)}<br />
-                          Total a cobrar el {solicOk.fechaPagoProgramada}: <strong>{fmt(solicOk.valorTotalACobrar)}</strong>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
