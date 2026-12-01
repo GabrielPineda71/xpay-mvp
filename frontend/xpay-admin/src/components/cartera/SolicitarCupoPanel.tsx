@@ -271,7 +271,7 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
     {cargando ? <p role="status">Consultando el estado de tu solicitud…</p> : <>
       {error && <p role="alert">{error}</p>}
       {solicitud ? <p role="status">{intentoEnviado && solicitud.estadoSolicitud === 'RECIBIDA'
-        ? 'Estamos confirmando tu evaluación. Actualiza el estado para revisar el resultado.'
+        ? ocupado ? 'Procesando tu evaluación…' : 'No pudimos confirmar el resultado. Tu solicitud necesita revisión de XPAY.'
         : puedeContinuar ? 'Tu solicitud está guardada. Continúa para revisar la autorización.' : mensajeEstado(solicitud)}</p>
         : cupoActivo ? <p>Tu cupo está disponible en esta pantalla.</p>
           : disponibilidad?.disponible ? <p>Solicita la evaluación de tu cupo. El resultado se determina al evaluar tu solicitud.</p>
