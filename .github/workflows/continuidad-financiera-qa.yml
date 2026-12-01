@@ -1,0 +1,167 @@
+name: QA Continuidad Financiera
+
+# QA branch only. No merge or deployment is required to run this workflow.
+on:
+  push:
+    branches: [qa/continuidad-financiera-20261130]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  XPAY_CONTINUIDAD_QA_TESTS: "true"
+  ASPNETCORE_ENVIRONMENT: QA
+  DOTNET_ENVIRONMENT: QA
+  MIDECISOR_PRODUCTION_ENABLED: "false"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  sql-continuidad:
+    if: github.repository == 'GabrielPineda71/xpay-mvp' && github.ref == 'refs/heads/qa/continuidad-financiera-20261130'
+    name: Continuidad SQL efimera (sin proveedores)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout del commit QA (sin credencial persistida)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Instalar sqlcmd
+        run: |
+          set -euo pipefail
+          sudo rm -f /usr/share/keyrings/microsoft-prod.gpg
+          curl -sSfL https://packages.microsoft.com/keys/microsoft.asc | sudo tee /etc/apt/trusted.gpg.d/microsoft-prod.asc > /dev/null
+          echo "deb [arch=amd64] https://packages.microsoft.com/ubuntu/22.04/prod jammy main" | sudo tee /etc/apt/sources.list.d/msprod.list > /dev/null
+          sudo apt-get update -q
+          sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18 unixodbc-dev
+          echo "/opt/mssql-tools18/bin" >> "$GITHUB_PATH"
+
+      - name: Iniciar SQL aislado con clave aleatoria solo de esta ejecucion
+        id: container
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]
+          [[ "${XPAY_CONTINUIDAD_QA_TESTS:-}" == "true" ]]
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          qa_container="xpay-continuidad-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          qa_run="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          qa_sql_secret="aA1!$(openssl rand -hex 32)"
+          # Mask BEFORE any use/output. No credential is versioned, passed as a
+          # command-line value, or included in uploaded reports/artifacts.
+          printf '::add-mask::%s\n' "$qa_sql_secret"
+          export MSSQL_SA_PASSWORD="$qa_sql_secret"
+          docker run --detach --name "$qa_container" \
+            --label xpay.continuidad=qa --label "xpay.run=$qa_run" \
+            --publish 127.0.0.1:1433:1433 \
+            --env ACCEPT_EULA=Y --env MSSQL_PID=Developer --env MSSQL_SA_PASSWORD \
+            mcr.microsoft.com/mssql/server:2022-latest > /dev/null
+          # GITHUB_ENV is private to this disposable run; never a repository file
+          # or artifact. sqlcmd receives its value through SQLCMDPASSWORD only.
+          {
+            printf 'XPAY_QA_SQL_PASSWORD=%s\n' "$qa_sql_secret"
+            printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_CONTINUIDAD_QA;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
+          } >> "$GITHUB_ENV"
+          export SQLCMDPASSWORD="$qa_sql_secret"
+          qa_ready=false
+          for attempt in $(seq 1 40); do
+            if sqlcmd -S 127.0.0.1,1433 -U sa -d master -b -C -Q 'SELECT 1' > /dev/null 2>&1; then
+              qa_ready=true
+              break
+            fi
+            sleep 3
+          done
+          unset SQLCMDPASSWORD MSSQL_SA_PASSWORD qa_sql_secret
+          [[ "$qa_ready" == "true" ]] || { echo 'SQL efimero no inicio; no se ejecutaran pruebas.'; exit 1; }
+
+      - name: Crear esquema y fixture sintetico en SQL local efimero
+        id: schema
+        run: bash scripts/ci/continuidad-financiera-qa-sql.sh
+
+      - name: Restaurar y compilar proyecto de pruebas
+        id: build
+        run: |
+          dotnet restore backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj
+          dotnet build backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj --no-restore --configuration Release
+
+      # These assertions intentionally remain RED if a financial invariant fails.
+      # Do not add continue-on-error, invert assertions, or turn failure into PASS.
+      - name: Probar continuidad y cortes de respuesta (SQL real, clientes falsos)
+        id: continuity
+        run: >-
+          dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj
+          --no-build --no-restore --configuration Release
+          --filter 'FullyQualifiedName~Continuidad'
+          --results-directory TestResults/continuidad
+          --logger 'trx;LogFileName=continuidad-sql.trx'
+
+      - name: Controles existentes de idempotencia, locks y PIN
+        if: always() && steps.schema.outcome == 'success' && steps.build.outcome == 'success'
+        run: >-
+          dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj
+          --no-build --no-restore --configuration Release
+          --filter 'FullyQualifiedName~WalletRecargaBrebSqlTests|FullyQualifiedName~CarteraAvanceWalletIdempotenciaTests|FullyQualifiedName~LibranzaAutorizacionAnticipoSqlTests|FullyQualifiedName~DestinatarioWalletSqlTests|FullyQualifiedName~PinTransaccionalSqlTests'
+          --results-directory TestResults/controles
+          --logger 'trx;LogFileName=controles-sql.trx'
+
+      - name: Conservar evidencia de SQL incluso con fallos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuidad-qa-sql-${{ github.sha }}-${{ github.run_attempt }}
+          path: TestResults/**/*.trx
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Eliminar solo el contenedor SQL de esta ejecucion
+        if: always()
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          qa_container="xpay-continuidad-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if docker container inspect "$qa_container" --format '{{ index .Config.Labels "xpay.run" }}' > /dev/null 2>&1; then
+            qa_label_run="$(docker container inspect "$qa_container" --format '{{ index .Config.Labels "xpay.run" }}')"
+            qa_label_scope="$(docker container inspect "$qa_container" --format '{{ index .Config.Labels "xpay.continuidad" }}')"
+            [[ "$qa_label_run" == "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" && "$qa_label_scope" == "qa" ]]
+            docker rm --force "$qa_container" > /dev/null
+          fi
+
+  frontend-continuidad:
+    if: github.repository == 'GabrielPineda71/xpay-mvp' && github.ref == 'refs/heads/qa/continuidad-financiera-20261130'
+    name: Recuperacion de interfaz (fetch cerrado en memoria)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend/xpay-admin
+    steps:
+      - name: Checkout QA
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Instalar dependencias
+        run: npm ci
+      - name: Probar perdida de respuesta y reintentos de usuario
+        run: >-
+          npm test -- src/api/client.continuidad.test.ts
+          src/pages/UserWalletPage.continuidad.test.tsx
+          --reporter=default --reporter=json
+          --outputFile=continuidad-frontend-results.json
+      - name: Conservar reporte de interfaz incluso con fallos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: continuidad-qa-frontend-${{ github.sha }}-${{ github.run_attempt }}
+          path: frontend/xpay-admin/continuidad-frontend-results.json
+          if-no-files-found: warn
+          retention-days: 14
