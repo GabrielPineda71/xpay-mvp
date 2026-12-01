@@ -87,9 +87,11 @@ internal sealed class BrebContinuidadFixture(string connection) : IAsyncDisposab
     internal async Task NuevaResolucionSinteticaAsync()
     {
         await using var db = Abrir();
+        var resolucion = "synthetic-resolution-" + Guid.NewGuid().ToString("N");
+        var expiracion = DateTime.UtcNow.AddHours(1);
         await db.PassportBrebLlaves.Where(l => l.IdBrebLlave == Llave).ExecuteUpdateAsync(s => s
-            .SetProperty(l => l.PassportResolutionId, "synthetic-resolution-" + Guid.NewGuid().ToString("N"))
-            .SetProperty(l => l.PassportResolutionExpiresAtUtc, DateTime.UtcNow.AddHours(1)));
+            .SetProperty(l => l.PassportResolutionId, resolucion)
+            .SetProperty(l => l.PassportResolutionExpiresAtUtc, expiracion));
     }
 
     internal async Task<PassportBrebRetiro> CrearEnviadoAsync(BrebContinuidadPaymentFake fake, decimal valor = 100m)
