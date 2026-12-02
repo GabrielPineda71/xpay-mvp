@@ -300,7 +300,9 @@ describe('Continuidad QA de Wallet con commit confirmado por el receptor simulad
     expect(Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:'))).toHaveLength(0);
     await user.click(screen.getByRole('button', { name: 'Hacer otro pago' }));
     await pagar(user);
-    expect(intentos).toHaveLength(2); expect(intentos[1].key).not.toBe(key); expect(efectos.qr).toBe(2);
+    await waitFor(() => expect(intentos).toHaveLength(2));
+    expect(await screen.findByText('✓ Pago realizado')).toBeInTheDocument();
+    expect(intentos[1].key).not.toBe(key); expect(efectos.qr).toBe(2);
   });
 
   it('GET404 de transferencia conserva intención e indica consultar, mismos datos o contactar a XPAY sin enviar', async () => {
