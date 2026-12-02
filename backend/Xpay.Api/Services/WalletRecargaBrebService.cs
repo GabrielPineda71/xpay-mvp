@@ -4,7 +4,6 @@ using Microsoft.EntityFrameworkCore;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.Integrations.Passport;
-using Xpay.Api.Models;
 
 namespace Xpay.Api.Services;
 
@@ -12,10 +11,9 @@ public sealed record ResultadoRecargaBreb(string Resultado, long? IdRecarga);
 
 public sealed class WalletRecargaBrebService(
     XpayDbContext db, IConfiguration config, ControlOperacionesFinancieras control,
-    IPassportPaymentClient passport, ILogger<WalletRecargaBrebService> logger)
+    IPassportPaymentClient passport, ILogger<WalletRecargaBrebService> logger,
+    WalletRecargaBrebInboxService? inbox = null)
 {
-    private const decimal MontoMaximoSql = 9999999999999999.99m;
-
     public async Task<ResultadoRecargaBreb?> ProcesarEventoEntranteAsync(
         PassportInboundEventKind kind, string paymentId, bool signatureValid, long idEvento,
         CancellationToken ct = default)
@@ -24,113 +22,29 @@ public sealed class WalletRecargaBrebService(
         if (!signatureValid) return new ResultadoRecargaBreb("FIRMA_NO_VALIDA_SIN_EFECTO", null);
         if (!Guid.TryParseExact(paymentId, "D", out var guid) || guid == Guid.Empty) return null;
         paymentId = guid.ToString("D");
-
-        var aplicada = await db.WalletRecargasBreb.AsNoTracking()
-            .SingleOrDefaultAsync(r => r.PassportPaymentId == paymentId, ct);
+        var aplicada = await db.WalletRecargasBreb.AsNoTracking().SingleOrDefaultAsync(r => r.PassportPaymentId == paymentId, ct);
         if (aplicada is not null) return new ResultadoRecargaBreb("YA_APLICADA", aplicada.IdRecarga);
-
         var datos = await RecolectarAsync(paymentId, ct);
-        if (datos.Referencias.Count == 1 && !EsReferenciaWallet(datos.Referencias.Single())) return null;
-        if (datos.TieneLiquidacion && !datos.Conflicto && !datos.Completos)
+        if (!datos.TieneLiquidacion) return new ResultadoRecargaBreb("PENDIENTE_DATOS", null);
+        var motor = inbox ?? new WalletRecargaBrebInboxService(db, config, control, passport,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WalletRecargaBrebInboxService>.Instance);
+        var pago = new PassportPaymentResponse
         {
-            // Se consulta fuera de la transacción SQL. Un settled puede llegar
-            // antes de los eventos que contienen la referencia o el monto.
-            var pago = await passport.RetrievePaymentAsync(paymentId, ct);
-            if (!string.Equals(pago.Id, paymentId, StringComparison.OrdinalIgnoreCase)
-                || pago.Direction != "INBOUND")
-                return new ResultadoRecargaBreb("REQUIERE_REVISION", null);
-            if (pago.Status is "PENDING" or "PROCESSING")
-            {
-                var referenciaConsultada = LibranzaRecaudoReferencia.ExtraerDePassport(pago.QrCodeReference);
-                if (datos.Referencias.Count == 0 && !string.IsNullOrWhiteSpace(pago.QrCodeReference)
-                    && (referenciaConsultada is null || !EsReferenciaWallet(referenciaConsultada))) return null;
-                throw new InvalidOperationException("Passport aún está completando los datos de la recarga liquidada. Se reintentará la notificación.");
-            }
-            if (pago.Status != "SETTLED") return new ResultadoRecargaBreb("REQUIERE_REVISION", null);
-            datos.Agregar(pago.QrCodeReference, pago.AccountId,
-                pago.Amount?.Value?.ToString(CultureInfo.InvariantCulture), pago.Amount?.Currency);
+            Id = paymentId, Status = "SETTLED", Direction = "INBOUND",
+            QrCodeReference = datos.Referencias.FirstOrDefault(), AccountId = datos.Cuentas.FirstOrDefault(),
+            Amount = datos.Montos.Count == 0 && datos.Monedas.Count == 0 ? null : new PassportPaymentAmountResponse
+            { Value = datos.Montos.Count == 0 ? null : datos.Montos.First(), Currency = datos.Monedas.FirstOrDefault() },
+        };
+        var resultado = await motor.RegistrarWebhookAsync(paymentId, pago, datos.IdEventoSettled!.Value, datos.Conflicto, ct);
+        if (!datos.Completos && !datos.Conflicto && resultado.IdRecarga is null)
+        {
+            resultado = await motor.ConciliarPagoAutenticadoAsync(paymentId, ct);
+            var caso = await motor.ObtenerCasoAsync(resultado.IdCaso, ct);
+            if (caso?.Motivo is "DATOS_INCOMPLETOS" or "PAGO_NO_LIQUIDADO")
+                throw new InvalidOperationException("Passport aún está completando los datos de la recarga. Se reintentará la notificación.");
         }
-
-        var referencia = datos.Referencias.Count == 1 ? datos.Referencias.Single() : null;
-        if (referencia is null || !EsReferenciaWallet(referencia))
-            return datos.Referencias.Any(EsReferenciaWallet)
-                ? new ResultadoRecargaBreb("REQUIERE_REVISION", null) : null;
-        var qr = await db.WalletRecargaBrebQrs.AsNoTracking().SingleOrDefaultAsync(q => q.Referencia == referencia, ct);
-        if (qr is null) return null;
-        if (datos.Conflicto) return new ResultadoRecargaBreb("REQUIERE_REVISION", null);
-        if (!datos.TieneLiquidacion)
-            return new ResultadoRecargaBreb("PENDIENTE_DATOS", null);
-        if (!datos.Completos)
-            throw new InvalidOperationException("Passport aún no entregó todos los datos de la recarga liquidada. Se reintentará la notificación.");
-
-        var accountId = datos.Cuentas.Single();
-        var moneda = datos.Monedas.Single();
-        var monto = datos.Montos.Single();
-        if (!Guid.TryParse(config[PassportOptions.EnvOperationalAccountId], out var configurada)
-            || accountId != configurada.ToString("D") || accountId != qr.PassportAccountId
-            || moneda != "COP" || monto <= 0 || monto > MontoMaximoSql || decimal.Round(monto, 2) != monto)
-            return new ResultadoRecargaBreb("REQUIERE_REVISION", null);
-
-        control.ExigirInterruptor();
-        db.ChangeTracker.Clear();
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (await AppLockHelper.AdquirirAsync(db, $"XPAY:WALLET_RECARGA_PAGO:{paymentId}", ct) < 0)
-            throw new InvalidOperationException("Otra solicitud está aplicando esta recarga. Intenta de nuevo.");
-
-        aplicada = await db.WalletRecargasBreb.SingleOrDefaultAsync(r => r.PassportPaymentId == paymentId, ct);
-        if (aplicada is not null) return new ResultadoRecargaBreb("YA_APLICADA", aplicada.IdRecarga);
-        if (await db.LibranzaLotesRecaudo.AnyAsync(l => l.PassportPaymentId == paymentId, ct))
-            return new ResultadoRecargaBreb("REQUIERE_REVISION", null);
-
-        var wallet = await db.Wallets
-            .FromSqlInterpolated($"SELECT * FROM wallets WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {qr.IdWallet}")
-            .SingleOrDefaultAsync(ct);
-        if (wallet is null || wallet.Estado != "ACTIVA" || wallet.TipoWallet != "PERSONA")
-            throw new InvalidOperationException("La Wallet no está disponible para aplicar la recarga.");
-        var saldo = await db.WalletSaldos
-            .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {qr.IdWallet}")
-            .SingleOrDefaultAsync(ct)
-            ?? throw new InvalidOperationException("La Wallet no tiene un saldo disponible.");
-        if (saldo.SaldoDisponible > MontoMaximoSql - monto)
-            throw new InvalidOperationException("El saldo de la Wallet requiere revisión para aplicar la recarga.");
-        var banco = await CuentaAsync(wallet.IdUnidadNegocio, "110103", ct);
-        var obligacion = await CuentaAsync(wallet.IdUnidadNegocio, "210101", ct);
-        var ahora = DateTime.UtcNow;
-        var ledger = new LedgerTransaccion
-        {
-            IdUnidadNegocio = wallet.IdUnidadNegocio, TipoTransaccion = "WALLET_RECARGA_BREB",
-            ReferenciaTipo = "wallet_recargas_breb", Descripcion = "Recarga de Wallet desde un banco por Bre-B.",
-            ValorTotal = monto, Estado = "REGISTRADA", FechaTransaccion = ahora,
-        };
-        db.LedgerTransacciones.Add(ledger);
-        await db.SaveChangesAsync(ct);
-        aplicada = new WalletRecargaBreb
-        {
-            IdRecargaQr = qr.IdRecargaQr, IdWallet = qr.IdWallet, PassportPaymentId = paymentId,
-            Valor = monto, Moneda = moneda, Estado = "APLICADA", IdTransaccionLedger = ledger.IdTransaccionLedger,
-            IdEventoSettled = datos.IdEventoSettled!.Value, Fecha = ahora,
-        };
-        db.WalletRecargasBreb.Add(aplicada);
-        await db.SaveChangesAsync(ct);
-        ledger.ReferenciaId = aplicada.IdRecarga;
-        db.LedgerMovimientos.AddRange(
-            Movimiento(banco.IdCuenta, "D", ledger.IdTransaccionLedger, aplicada, ahora),
-            Movimiento(obligacion.IdCuenta, "C", ledger.IdTransaccionLedger, aplicada, ahora));
-        db.WalletMovimientos.Add(new WalletMovimiento
-        {
-            IdWallet = qr.IdWallet, IdTransaccionLedger = ledger.IdTransaccionLedger,
-            TipoMovimiento = "RECARGA_BREB", Naturaleza = "C", Valor = monto,
-            SaldoAntes = saldo.SaldoDisponible, SaldoDespues = saldo.SaldoDisponible + monto,
-            Descripcion = "Recarga desde un banco por Bre-B.", ReferenciaTipo = "wallet_recargas_breb",
-            ReferenciaId = aplicada.IdRecarga, Estado = "APLICADO", FechaMovimiento = ahora,
-        });
-        saldo.SaldoDisponible += monto;
-        saldo.FechaActualizacion = ahora;
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
-        logger.LogInformation("WALLET_RECARGA_BREB_APLICADA recarga={Recarga} wallet={Wallet} ledger={Ledger}",
-            aplicada.IdRecarga, wallet.IdWallet, ledger.IdTransaccionLedger);
-        return new ResultadoRecargaBreb("APLICADA", aplicada.IdRecarga);
+        logger.LogInformation("RECARGA_BREB_WEBHOOK caso={Caso} estado={Estado}",resultado.IdCaso,resultado.Estado);
+        return new ResultadoRecargaBreb(resultado.Estado, resultado.IdRecarga);
     }
 
     private async Task<DatosPago> RecolectarAsync(string paymentId, CancellationToken ct)
@@ -165,18 +79,6 @@ public sealed class WalletRecargaBrebService(
 
     private static bool EsReferenciaWallet(string value) => value.Length == 17 && value[0] == 'W'
         && LibranzaRecaudoReferencia.EsValida(value);
-
-    private async Task<LedgerCuenta> CuentaAsync(long unidad, string codigo, CancellationToken ct) =>
-        await db.LedgerCuentas.SingleOrDefaultAsync(c => c.IdUnidadNegocio == unidad && c.Codigo == codigo && c.Estado == "ACTIVA", ct)
-        ?? throw new InvalidOperationException("No se encontró la cuenta contable de recarga.");
-
-    private static LedgerMovimiento Movimiento(long idCuenta, string naturaleza, long idLedger,
-        WalletRecargaBreb recarga, DateTime fecha) => new()
-    {
-        IdCuenta = idCuenta, Naturaleza = naturaleza, IdTransaccionLedger = idLedger,
-        Valor = recarga.Valor, Concepto = "RECARGA_BREB", ReferenciaTipo = "wallet_recargas_breb",
-        ReferenciaId = recarga.IdRecarga, Descripcion = "Recarga de Wallet por Bre-B.", FechaMovimiento = fecha,
-    };
 
     private sealed class DatosPago
     {

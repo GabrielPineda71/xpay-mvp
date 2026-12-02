@@ -18,11 +18,17 @@ public class LiquidacionComercioService
         await using var transaction = await _db.Database.BeginTransactionAsync();
         try
         {
-            var ventaQr = await _db.VentasQr.FirstOrDefaultAsync(v => v.IdVentaQr == request.IdVentaQr)
-                ?? throw new InvalidOperationException("La venta QR no existe.");
-
-            if (ventaQr.Estado != "CONTINGENCIA")
-                throw new InvalidOperationException($"La venta QR no está en estado CONTINGENCIA (estado actual: {ventaQr.Estado}).");
+            var ventaQr = await ComercioLiquidacionContinuidad.BloquearVentaAsync(_db, request.IdVentaQr);
+            var disponibilidad = await ComercioLiquidacionContinuidad.BloquearDisponibilidadAsync(_db, request.IdVentaQr);
+            var previo = await ComercioLiquidacionContinuidad.LeerAsync(_db, request.IdVentaQr);
+            if (previo is not null)
+            {
+                await transaction.CommitAsync();
+                return previo.Liquidacion;
+            }
+            if (ventaQr.Estado != "CONTINGENCIA" || (disponibilidad is not null && disponibilidad.Estado != "NO_DISPONIBLE"))
+                throw ComercioLiquidacionContinuidad.Incompleto();
+            await ComercioLiquidacionContinuidad.ExigirVentaSinAplicacionAsync(_db, request.IdVentaQr, disponibilidad?.IdDisponibilidad);
 
             var comercio = await _db.Comercios.FirstOrDefaultAsync(c => c.IdComercio == ventaQr.IdComercio && c.Estado == "ACTIVO")
                 ?? throw new InvalidOperationException("El comercio de la venta no existe o no está activo.");
@@ -33,8 +39,10 @@ public class LiquidacionComercioService
             var walletComercio = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == comercio.IdWalletComercio.Value && w.Estado == "ACTIVA")
                 ?? throw new InvalidOperationException("La wallet del comercio no existe o no está activa.");
 
-            var saldoComercio = await _db.WalletSaldos.FirstOrDefaultAsync(s => s.IdWallet == comercio.IdWalletComercio.Value)
-                ?? throw new InvalidOperationException("La wallet del comercio no tiene registro de saldo.");
+            if (disponibilidad is not null && (disponibilidad.IdComercioExistente != comercio.IdComercio
+                    || disponibilidad.IdWalletComercio != comercio.IdWalletComercio.Value))
+                throw new InvalidOperationException("La disponibilidad de la venta requiere revisión.");
+            var saldoComercio = await ComercioLiquidacionContinuidad.BloquearSaldoAsync(_db, comercio.IdWalletComercio.Value);
 
             if (ventaQr.ValorNetoComercio <= 0)
                 throw new InvalidOperationException("El valor neto de la venta QR debe ser mayor a cero.");
@@ -173,6 +181,27 @@ public class LiquidacionComercioService
             if (totalDebitos != totalCreditos)
                 throw new InvalidOperationException("La transacción ledger de liquidación QR no está balanceada.");
 
+            LiquidarAhoraResponse? respuestaDisponibilidad = null;
+            if (disponibilidad is not null)
+            {
+                disponibilidad.Estado = "LIQUIDADA_ANTICIPADA";
+                disponibilidad.TipoLiberacion = "MANUAL_ADMIN";
+                disponibilidad.FechaLiberacion = now;
+                disponibilidad.PorcentajeDescuentoAnticipado = 0m;
+                disponibilidad.ValorDescuentoAnticipado = 0m;
+                disponibilidad.ValorNetoLiberado = valorNeto;
+                disponibilidad.IdTransaccionLedgerLiberacion = tx.IdTransaccionLedger;
+                disponibilidad.UpdatedAt = now;
+                respuestaDisponibilidad = new(disponibilidad.IdDisponibilidad, ventaQr.IdVentaQr,
+                    ventaQr.ValorBruto, ventaQr.ValorComision, ventaQr.ValorIvaComision, 0m, 0m, valorNeto, 0m,
+                    Math.Max(0, (int)(disponibilidad.FechaDisponibleProgramada - now).TotalDays),
+                    disponibilidad.Estado, "MANUAL_ADMIN", now.ToString("yyyy-MM-dd HH:mm:ss"),
+                    tx.IdTransaccionLedger, saldoComercioDespues);
+                await _db.SaveChangesAsync();
+            }
+            await ComercioLiquidacionContinuidad.CrearReciboAsync(_db, ventaQr, walletComercio.IdWallet,
+                request.CreadoPor, tx.IdTransaccionLedger, saldoComercioAntes, valorNeto,
+                ventaQr.ValorComision, ventaQr.ValorIvaComision, valorNeto, now, respuestaDisponibilidad, liquidacion);
             await transaction.CommitAsync();
             return liquidacion;
         }
@@ -182,4 +211,7 @@ public class LiquidacionComercioService
             throw;
         }
     }
+    public async Task<LiquidacionComercio?> ObtenerLiquidacionAsync(long idVentaQr) =>
+        (await ComercioLiquidacionContinuidad.LeerAsync(_db, idVentaQr))?.Liquidacion;
+
 }

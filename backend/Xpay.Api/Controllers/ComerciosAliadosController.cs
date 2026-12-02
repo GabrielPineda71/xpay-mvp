@@ -315,12 +315,27 @@ public class ComerciosAliadosController : ControllerBase
         catch { return StatusCode(500, new { success = false, message = "Error interno." }); }
     }
 
+    [HttpGet("disponibilidad/{idDisponibilidad:long}/liquidacion")]
+    public async Task<IActionResult> ObtenerLiquidacionDisponibilidad(long idDisponibilidad)
+    {
+        if (!TryGetAdminId(out _)) return Unauthorized(new { success = false, message = "Token inválido." });
+        try
+        {
+            var data = await _disp.ObtenerLiquidacionAsync(idDisponibilidad);
+            return data is null ? NotFound(new { success = false, message = "Aún no hay una liquidación confirmada." })
+                : Ok(new { success = true, data });
+        }
+        catch (ComercioLiquidacionNoDisponibleException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+        catch { return StatusCode(500, new { success = false, message = "No pudimos consultar la liquidación." }); }
+    }
+
     [OperacionFinanciera]
     [HttpPost("disponibilidad/{idDisponibilidad:long}/liberar")]
     public async Task<IActionResult> LiberarManual(long idDisponibilidad)
     {
         if (!TryGetAdminId(out var adminId)) return Unauthorized(new { success = false, message = "Token inválido." });
         try { return Ok(new { success = true, data = await _disp.LiberarManualAsync(idDisponibilidad, adminId) }); }
+        catch (ComercioLiquidacionNoDisponibleException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
         catch (KeyNotFoundException ex)      { return NotFound(new { success = false, message = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { success = false, message = ex.Message }); }
         catch { return StatusCode(500, new { success = false, message = "Error interno liberando fondos." }); }

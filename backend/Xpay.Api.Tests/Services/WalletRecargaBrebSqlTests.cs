@@ -711,6 +711,7 @@ public sealed class WalletRecargaBrebSqlTests
         await db.WalletMovimientos.Where(m => creados.Wallets.Contains(m.IdWallet)).ExecuteDeleteAsync();
         await db.LedgerMovimientos.Where(m => asientos.Contains(m.IdTransaccionLedger)).ExecuteDeleteAsync();
         await db.WalletRecargasBreb.Where(r => creados.Wallets.Contains(r.IdWallet)).ExecuteDeleteAsync();
+        await db.WalletRecargasBrebInbox.Where(r => creados.Pagos.Contains(r.PassportPaymentId)).ExecuteDeleteAsync();
         await db.WalletRecargaBrebQrs.Where(q => creados.Wallets.Contains(q.IdWallet)).ExecuteDeleteAsync();
         await db.PassportWebhookEvents.Where(e => e.PassportPaymentId != null && creados.Pagos.Contains(e.PassportPaymentId)).ExecuteDeleteAsync();
         await db.LedgerTransacciones.Where(t => asientos.Contains(t.IdTransaccionLedger)).ExecuteDeleteAsync();

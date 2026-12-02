@@ -5,6 +5,7 @@ import { get, post, ApiError } from '../api/client.ts';
 import { actorFinanciero, prepararIntencion, intencionPendiente, finalizarIntencion, cabecerasFinancieras,
   type IntencionFinanciera, type IntentoFinanciero } from '../utils/intencionFinanciera.ts';
 import { fmtMoney, fmtDate } from '../utils.ts';
+import { liquidarYRecuperar } from '../utils/recuperarLiquidacion.ts';
 import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { generarComprobantePdfCierre } from '../utils/comprobanteCierrePdf.ts';
@@ -1071,9 +1072,9 @@ export function MiComercioPage() {
                               setLiquidando(v.idDisponibilidad);
                               setDispMsg(null);
                               try {
-                                const r = await post<{ success: boolean; data: any; message?: string }>(
-                                  `/api/comercio/ventas-no-disponibles/${v.idDisponibilidad}/liquidar-ahora?idComercio=${idComercio}`, {}
-                                );
+                                const r = await liquidarYRecuperar(v.idDisponibilidad, v.idVentaQr,
+                                  `/api/comercio/ventas-no-disponibles/${v.idDisponibilidad}/liquidar-ahora?idComercio=${idComercio}`,
+                                  `/api/comercio/ventas-no-disponibles/${v.idDisponibilidad}/liquidacion?idComercio=${idComercio}`);
                                 if (r.success) {
                                   setDispMsg({ ok: true, text: `Venta #${v.idVentaQr} liquidada. Neto recibido: ${fmtMoney(r.data.valorNetoLiberado)}` });
                                   // Refresh
@@ -1085,7 +1086,7 @@ export function MiComercioPage() {
                                   setVentasNoDisp(lR.data ?? []);
                                   await loadData(); // refresh wallet balance
                                 } else {
-                                  setDispMsg({ ok: false, text: r.message ?? 'Error liquidando.' });
+                                  setDispMsg({ ok: false, text: 'No se confirmó la liquidación.' });
                                 }
                               } catch(e) {
                                 setDispMsg({ ok: false, text: (e as Error).message });

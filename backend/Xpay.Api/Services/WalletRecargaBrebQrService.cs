@@ -146,7 +146,7 @@ public sealed class WalletRecargaBrebQrService(
 
     private async Task<WalletRecargaBrebQrResponse> RespuestaAsync(WalletRecargaBrebQr qr, CancellationToken ct)
     {
-        var recargas = await db.WalletRecargasBreb.AsNoTracking().Where(r => r.IdRecargaQr == qr.IdRecargaQr)
+        var recargas = await db.WalletRecargasBreb.AsNoTracking().Where(r => r.IdWallet == qr.IdWallet)
             .OrderByDescending(r => r.Fecha).ThenByDescending(r => r.IdRecarga).Take(20)
             .Select(r => new WalletRecargaBrebItemResponse(r.IdRecarga, r.Valor, r.Fecha, r.Estado)).ToListAsync(ct);
         return new WalletRecargaBrebQrResponse(qr.IdRecargaQr, qr.Referencia, qr.QrCodeData, qr.Estado, recargas);

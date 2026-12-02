@@ -154,6 +154,7 @@ export function Layout() {
               <Link to="/retiros">Buscar retiro</Link>
               <Link to="/admin/breb-llaves">Llaves Bre-B</Link>
               <Link to="/admin/breb-retiros">Retiros Bre-B</Link>
+              {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/recargas-por-conciliar">Recargas por conciliar</Link>}
               <Link to="/admin/libranza-convenios">Convenios Libranza</Link>
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/nomina-vinculaciones">Coincidencias de nómina</Link>}
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/nomina-autorizaciones">Autorizaciones de anticipo</Link>}

@@ -43,6 +43,8 @@ public class XpayDbContext : DbContext
     public DbSet<WalletMovimiento> WalletMovimientos => Set<WalletMovimiento>();
     public DbSet<WalletRecargaBrebQr> WalletRecargaBrebQrs => Set<WalletRecargaBrebQr>();
     public DbSet<WalletRecargaBreb> WalletRecargasBreb => Set<WalletRecargaBreb>();
+    public DbSet<WalletRecargaBrebInbox> WalletRecargasBrebInbox => Set<WalletRecargaBrebInbox>();
+    public DbSet<WalletRecargaBrebCursor> WalletRecargasBrebCursors => Set<WalletRecargaBrebCursor>();
     public DbSet<LedgerCuenta> LedgerCuentas => Set<LedgerCuenta>();
     public DbSet<LedgerTransaccion> LedgerTransacciones => Set<LedgerTransaccion>();
     // XPAY-385 — CAPA 2 (tesorería real), independiente de LedgerCuentas/Wallet.
@@ -143,6 +145,7 @@ public class XpayDbContext : DbContext
         modelBuilder.Entity<WalletMovimiento>(e => { e.ToTable("wallet_movimientos"); e.HasKey(x => x.IdMovimientoWallet); MapWalletMovimiento(e); });
         modelBuilder.Entity<WalletRecargaBrebQr>(MapWalletRecargaBrebQr);
         modelBuilder.Entity<WalletRecargaBreb>(MapWalletRecargaBreb);
+        modelBuilder.MapWalletRecargaBrebInbox();
         modelBuilder.Entity<LedgerCuenta>(e => { e.ToTable("ledger_cuentas"); e.HasKey(x => x.IdCuenta); MapLedgerCuenta(e); });
         modelBuilder.Entity<LedgerTransaccion>(e => { e.ToTable("ledger_transacciones"); e.HasKey(x => x.IdTransaccionLedger); MapLedgerTransaccion(e); });
         // XPAY-385 — CAPA 2.
@@ -264,6 +267,7 @@ public class XpayDbContext : DbContext
         e.Property(x => x.Estado).HasColumnName("estado").HasMaxLength(20).IsUnicode(false);
         e.Property(x => x.IdTransaccionLedger).HasColumnName("id_transaccion_ledger");
         e.Property(x => x.IdEventoSettled).HasColumnName("id_evento_settled");
+        e.Property(x => x.IdInbox).HasColumnName("id_inbox");
         e.Property(x => x.Fecha).HasColumnName("fecha");
         e.HasIndex(x => x.PassportPaymentId).IsUnique().HasDatabaseName("uq_wrb_pago");
         e.HasIndex(x => x.IdTransaccionLedger).IsUnique().HasDatabaseName("uq_wrb_ledger");
