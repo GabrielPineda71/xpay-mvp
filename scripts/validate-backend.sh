@@ -2487,6 +2487,26 @@ TOKEN_CAJERO_AMBIGUO=$(echo "$LOGIN_CAJERO_AMBIGUO" | jq -r '.data.token')
 [[ -n "$TOKEN_CAJERO_AMBIGUO" && "$TOKEN_CAJERO_AMBIGUO" != "null" ]] || fail "Token vacío para ci_cajero_ambiguo"
 ok "4 logins de fixture Fase 70.4-C → OK"
 
+# Precondición legítima de CI: cada operador crea su propio PIN mediante la
+# API oficial, confirmando su contraseña sintética. No se insertan hashes ni
+# se omite la verificación de PIN para alcanzar los controles de caja/scope.
+crear_pin_operador_ci() {
+  local token="$1" clave_fixture="$2" operador="$3" respuesta
+  respuesta=$(post_auth_json "$token" "$API_URL/api/pin" \
+    "{\"claveActual\": \"$clave_fixture\", \"pin\": \"582061\", \"confirmacionPin\": \"582061\"}") \
+    || fail "FASE 70.4-C: crear PIN propio de $operador no respondió"
+  assert_ok "$respuesta" "crear PIN propio de $operador"
+  echo "$respuesta" | jq -e '.data.configurado == true and .data.bloqueado == false and .data.restablecido == false and .data.intentosRestantes == 5 and .data.longitudRequerida == 6 and .data.requiereActualizacion == false' > /dev/null \
+    || fail "FASE 70.4-C: PIN propio de $operador no quedó activo con 6 dígitos"
+}
+crear_pin_operador_ci "$TOKEN_CAJERO" "CI-Fixture-Cajero#2026" "ci_cajero_comercio"
+crear_pin_operador_ci "$TOKEN_ADMIN_SEDE" "CI-Fixture-AdminSede#2026" "ci_admin_sede_comercio"
+crear_pin_operador_ci "$TOKEN_CAJERO_AMBIGUO" "CI-Fixture-CajeroAmbiguo#2026" "ci_cajero_ambiguo"
+# ADMIN_COMERCIO supera autenticación JWT y PIN; el servicio debe denegar su
+# rol operativo. Así su 403 prueba la autorización y no un fallo previo.
+crear_pin_operador_ci "$TOKEN_ADMIN_COMERCIO" "CI-Fixture-AdminComercio#2026" "ci_admin_comercio"
+ok "PIN propios de operadores CI creados por API oficial → 6 dígitos, activos y 5 intentos ✓"
+
 # ── Caso 19: USUARIO_FINAL (carlos, sin ningún comercio_usuarios) → 403 ──
 info "POST /api/comercio/wallet-recargas con USUARIO_FINAL (carlos) → debe retornar 403"
 STATUS_C19=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
@@ -2522,6 +2542,7 @@ info "POST /api/comercio/wallet-recargas con ADMIN_COMERCIO (ci_admin_comercio) 
 STATUS_C10=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
   -X POST "$API_URL/api/comercio/wallet-recargas" \
   -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN_ADMIN_COMERCIO" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
   -d "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
 [[ "$STATUS_C10" == "403" ]] || fail "FASE 70.4-C caso 10: ADMIN_COMERCIO esperado 403, obtenido $STATUS_C10"
 ok "FASE 70.4-C caso 10: ADMIN_COMERCIO (ci_admin_comercio) → 403 ✓"
