@@ -12,10 +12,12 @@ public sealed class PassportPaymentSearchClientTests
     public async Task Listado_acota_cuenta_direccion_estado_tiempo_y_snapshot_sin_POST()
     {
         var fake=new Fake();var client=new PassportPaymentSearchClient(fake);
-        await client.ListInboundSettledAsync(Account,new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc),new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc),1,10,"2026-01-02T00:00:01.1234567Z");
+        await client.ListInboundSettledAsync(Account,new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc),new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc),1,10,"2026-01-02T00:00:01.123456789Z");
         Assert.Contains("account_id="+Account,fake.Path);Assert.Contains("direction=INBOUND&status=SETTLED",fake.Path);
-        Assert.Contains("updated_at_after.seconds=",fake.Path);Assert.Contains("updated_at_before.seconds=",fake.Path);
-        Assert.Contains("page_params.first_request_timestamp.nanos=123456700",fake.Path);Assert.Equal(1,fake.GetCalls);
+        Assert.Contains("updated_at_after=2026-01-01T00%3A00%3A00.0000000%2B00%3A00",fake.Path);Assert.Contains("updated_at_before=2026-01-02T00%3A00%3A00.0000000%2B00%3A00",fake.Path);
+        Assert.DoesNotContain("updated_at_after.seconds",fake.Path);
+        Assert.Contains("page_params.first_request_timestamp=2026-01-02T00%3A00%3A01.123456789Z",fake.Path);
+        Assert.DoesNotContain("first_request_timestamp.seconds",fake.Path);Assert.Equal(1,fake.GetCalls);
     }
     [Theory]
     [InlineData("sin_coleccion")][InlineData("sin_paginacion")][InlineData("pagina_incorrecta")][InlineData("total_incoherente")][InlineData("snapshot_ausente")]

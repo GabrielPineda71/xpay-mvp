@@ -124,13 +124,13 @@ IF @Instalada=0 ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT f
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.wallet_recargas_breb') AND name='uq_wrb_evento')
     CREATE UNIQUE INDEX uq_wrb_evento ON dbo.wallet_recargas_breb(id_evento_settled) WHERE id_evento_settled IS NOT NULL;
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.wallet_recargas_breb') AND name='uq_wrb_inbox')
-    CREATE UNIQUE INDEX uq_wrb_inbox ON dbo.wallet_recargas_breb(id_inbox) WHERE id_inbox IS NOT NULL;
+    EXEC sys.sp_executesql N'CREATE UNIQUE INDEX uq_wrb_inbox ON dbo.wallet_recargas_breb(id_inbox) WHERE id_inbox IS NOT NULL;';
 IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID('dbo.wallet_recargas_breb') AND name='fk_wrb_inbox')
-    ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT fk_wrb_inbox FOREIGN KEY(id_inbox) REFERENCES dbo.wallet_recargas_breb_inbox(id_inbox);
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT fk_wrb_inbox FOREIGN KEY(id_inbox) REFERENCES dbo.wallet_recargas_breb_inbox(id_inbox);';
 IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID('dbo.wallet_recargas_breb') AND name='fk_wrb_wallet')
     ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT fk_wrb_wallet FOREIGN KEY(id_wallet) REFERENCES dbo.wallets(id_wallet);
 IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.wallet_recargas_breb') AND name='ck_wrb_evidencia')
-    ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT ck_wrb_evidencia CHECK(id_evento_settled IS NOT NULL OR id_inbox IS NOT NULL);
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.wallet_recargas_breb WITH CHECK ADD CONSTRAINT ck_wrb_evidencia CHECK(id_evento_settled IS NOT NULL OR id_inbox IS NOT NULL);';
 IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.wallet_recargas_breb_inbox') AND name='ix_wrbi_pendiente')
     CREATE INDEX ix_wrbi_pendiente ON dbo.wallet_recargas_breb_inbox(estado,fecha_ultimo_intento,id_inbox);
 
