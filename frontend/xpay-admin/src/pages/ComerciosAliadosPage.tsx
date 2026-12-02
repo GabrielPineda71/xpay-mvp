@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { get, post, put, API_BASE_URL } from '../api/client.ts';
 import { fmtDate } from '../utils.ts';
+import { liquidarYRecuperar } from '../utils/recuperarLiquidacion.ts';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -1129,7 +1130,9 @@ export function ComerciosAliadosPage() {
                                 if (!confirm(`¿Liberar manualmente venta #${d.idVentaQr}?`)) return;
                                 setLiberando(d.idDisponibilidad);
                                 try {
-                                  await post<any>(`/api/comercios-aliados/admin/disponibilidad/${d.idDisponibilidad}/liberar`, {});
+                                  await liquidarYRecuperar(d.idDisponibilidad, d.idVentaQr,
+                                    `/api/comercios-aliados/admin/disponibilidad/${d.idDisponibilidad}/liberar`,
+                                    `/api/comercios-aliados/admin/disponibilidad/${d.idDisponibilidad}/liquidacion`);
                                   setMsg(`Venta #${d.idVentaQr} liberada.`);
                                   const r = await get<any>(`/api/comercios-aliados/admin/${selected.idComercioAliado}/disponibilidad`);
                                   setDisponibilidad(r.data ?? []);

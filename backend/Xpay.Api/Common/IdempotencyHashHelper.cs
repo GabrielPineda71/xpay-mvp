@@ -24,7 +24,7 @@ public static class IdempotencyHashHelper
             ["idUsuario"] = idUsuario,
             ["idWalletOrigen"] = idWalletOrigen,
             ["idWalletDestino"] = idWalletDestino,
-            ["valor"] = NormalizarValor(valor),
+            ["valor"] = NormalizarValorExacto(valor),
             ["descripcion"] = NormalizarTexto(descripcion),
             ["usuarioDestinoEsperado"] = NormalizarTexto(usuarioDestinoEsperado),
         });
@@ -36,7 +36,7 @@ public static class IdempotencyHashHelper
             ["idUsuario"] = idUsuario,
             ["idWalletPagadora"] = idWalletPagadora,
             ["codigoQr"] = codigoQr,
-            ["valor"] = NormalizarValor(valor),
+            ["valor"] = NormalizarValorExacto(valor),
             ["descripcion"] = NormalizarTexto(descripcion),
         });
 
@@ -61,9 +61,56 @@ public static class IdempotencyHashHelper
         {
             ["op"] = "libranza.anticipo_desembolso.v1",
             ["idUsuario"] = idUsuario,
-            ["valorSolicitado"] = NormalizarValor(valorSolicitado),
+            ["valorSolicitado"] = NormalizarValorExacto(valorSolicitado),
             ["fechaSimulada"] = NormalizarTexto(fechaSimulada),
         });
+
+    // La identidad de la intención no incluye PIN, token ni resolución bancaria.
+    // Antes de guardar decimal(18,2), rechaza precisión que SQL redondearía.
+    public static byte[] ComputeRetiroBrebHash(long idUsuario, decimal monto) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "breb.retiro_real.v1",
+            ["idUsuario"] = idUsuario,
+            ["monto"] = NormalizarValorExacto(monto),
+        });
+
+    public static byte[] ComputePagoCuotaWalletHash(long idUsuario, long idUtilizacion, decimal valorPago) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "cartera.pago_cuota_wallet.v1",
+            ["idUsuario"] = idUsuario,
+            ["idUtilizacion"] = idUtilizacion,
+            ["valorPago"] = NormalizarValorExacto(valorPago),
+        });
+
+    public static byte[] ComputeCompraQrCupoHash(long idUsuario, string codigoQr, decimal valor, int plazoMeses, string? frecuencia) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "cartera.compra_qr_cupo.v1",
+            ["idUsuario"] = idUsuario,
+            ["codigoQr"] = NormalizarTexto(codigoQr),
+            ["valor"] = NormalizarValorExacto(valor),
+            ["plazoMeses"] = plazoMeses,
+            ["frecuencia"] = NormalizarTexto(frecuencia)?.ToUpperInvariant(),
+        });
+
+    public static byte[] ComputeRecargaEfectivoComercioHash(long idUsuarioCajero, long idUsuarioWallet, decimal valor, string? observaciones) =>
+        ComputeHash(new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["op"] = "wallets.recarga_efectivo_comercio.v1",
+            ["idUsuarioCajero"] = idUsuarioCajero,
+            ["idUsuarioWallet"] = idUsuarioWallet,
+            ["valor"] = NormalizarValorExacto(valor),
+            ["observaciones"] = NormalizarTexto(observaciones),
+        });
+
+    private static string NormalizarValorExacto(decimal valor)
+    {
+        if (decimal.Round(valor, 2) != valor)
+            throw new ArgumentException("El monto admite como máximo dos decimales.");
+        return NormalizarValor(valor);
+    }
 
     // Formato invariante, dos decimales fijos — evita que variaciones de
     // cultura/formato produzcan hashes distintos para el mismo valor.

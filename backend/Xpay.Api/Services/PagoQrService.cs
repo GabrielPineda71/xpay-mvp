@@ -64,7 +64,10 @@ public class PagoQrService
                 await transaction.RollbackAsync();
                 rolledBack = true;
                 _db.ChangeTracker.Clear();
-                return await IdempotencyStore.ResolverReplayAsync<PagoQrResultadoDto>(_db, creadoPor, endpoint, idempotencyKey, requestHash);
+                await IdempotencyStore.ResolverReplayAsync<PagoQrResultadoDto>(_db, creadoPor, endpoint, idempotencyKey, requestHash);
+                var recuperado = await WalletIntentoReciboReader.ObtenerAsync(_db, creadoPor, "qr", idempotencyKey)
+                    as PagoQrResultadoDto ?? throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante del pago QR.");
+                return new(recuperado, Replayed: true);
             }
 
             // XPAY-451 — resolución CodigoQr→QR/Comercio/Tienda extraída a
@@ -90,6 +93,7 @@ public class PagoQrService
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {idWalletUsuario}")
                 .FirstOrDefaultAsync()
                 ?? throw new InvalidOperationException("La wallet del usuario no tiene registro de saldo.");
+            await _db.Entry(saldo).ReloadAsync();
 
             if (saldo.SaldoDisponible < request.Valor)
                 throw new InvalidOperationException("Saldo insuficiente para realizar el pago.");

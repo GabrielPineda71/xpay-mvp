@@ -42,6 +42,7 @@ it.each([
     idUsuario: 33, idPersona: 44, usuario: 'persona.nueva', estado: 'ACTIVO',
     roles: ['USUARIO_FINAL'], token: 'synthetic-test-token', requiereCambioClave: false, requierePerfil: true,
   }));
+  localStorage.setItem('xpay_token', 'synthetic-test-token');
   window.history.pushState({}, '', ruta);
   render(<App />);
 

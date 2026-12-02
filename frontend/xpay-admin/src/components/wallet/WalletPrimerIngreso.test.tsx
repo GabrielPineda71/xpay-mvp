@@ -37,6 +37,10 @@ let errorPin: boolean;
 let estadoKyc: string;
 
 function mostrar(conOperacion = false, conShell = false, perfil = false, tab = 'enviar') {
+  if (conOperacion) {
+    localStorage.setItem('xpay_user', JSON.stringify(mockUser));
+    localStorage.setItem('xpay_token', mockUser.token);
+  }
   const child = conOperacion ? <UserWalletPage /> : <h2>{perfil ? 'PERFIL_LISTO' : 'WALLET_LISTA'}</h2>;
   return render(<RouterProvider router={createMemoryRouter(
     [{ path: '/mi-wallet', element: <WalletPrimerIngreso perfil={perfil} envolver={conShell

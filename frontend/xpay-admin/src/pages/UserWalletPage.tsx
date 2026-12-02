@@ -2,7 +2,8 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { useAuth } from '../auth/AuthContext.tsx';
-import { get, post, HttpUncertainError } from '../api/client.ts';
+import { get, post, ApiError, HttpUncertainError } from '../api/client.ts';
+import { actorFinanciero, prepararIntencion, intencionPendiente, finalizarIntencion, vincularIntencion, cabecerasFinancieras, type IntentoFinanciero } from '../utils/intencionFinanciera.ts';
 import { fmtMoney, fmtDate } from '../utils.ts';
 import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
@@ -365,10 +366,14 @@ export function UserWalletPage() {
   // (independiente de envMsg, que sigue reservado para errores).
   const [envSuccessModal, setEnvSuccessModal] = useState<{ valor: number; destino: string } | null>(null);
   // Fase 71.2-E-G: una Idempotency-Key por intento lógico de transferencia —
-  // se reutiliza mientras destino/valor/descripción no cambien (reintento del
-  // mismo intento); se descarta al tener éxito o al cambiar cualquiera de
-  // esos campos (ver getEnvIdempotencyKey).
-  const envIdemRef = useRef<{ key: string; destId: number; valor: string; descripcion: string } | null>(null);
+  // el journal durable conserva su GUID hasta confirmar el resultado.
+  // Cambiar campos o cerrar el formulario nunca borra un envío incierto.
+  const envEnCurso = useRef(false);
+  const [envPendiente, setEnvPendiente] = useState(() => {
+    try { return !!user && !!intencionPendiente(user, '/api/wallets/transferencia'); } catch { return true; }
+  });
+  const [envPendienteMsg, setEnvPendienteMsg] = useState<string | null>(null);
+  const [recuperandoOperacion, setRecuperandoOperacion] = useState<'transferencia' | 'qr' | null>(null);
 
   // ── KYC state ─────────────────────────────────────────────────────────────
   const [kycEstado,     setKycEstado]     = useState<string>('NO_INICIADO');
@@ -416,7 +421,14 @@ export function UserWalletPage() {
   // el servidor pudo haber recibido/procesado la operación aunque el
   // navegador no haya recibido respuesta. Nunca se presenta como éxito ni
   // como fallo — es su propio estado, con su propia UI (FASE 4/5).
-  const [realUncertain,     setRealUncertain]     = useState(false);
+  const [realUncertain,     setRealUncertain]     = useState(() => {
+    try { return !!user && !!intencionPendiente(user, '/api/breb/retiros/real'); } catch { return true; }
+  });
+  const realEnCurso = useRef(false);
+  const [realPuedeReintentar, setRealPuedeReintentar] = useState(false);
+  const [realReintento, setRealReintento] = useState(false);
+  const [realNecesitaReverificar, setRealNecesitaReverificar] = useState(false);
+  const [realReverificar, setRealReverificar] = useState(false);
   const [realCheckBusy,     setRealCheckBusy]     = useState(false);
   const [realCheckMsg,      setRealCheckMsg]      = useState<Msg | null>(null);
 
@@ -432,8 +444,12 @@ export function UserWalletPage() {
   const [pagScanErr,      setPagScanErr]      = useState<string | null>(null);
   const [pagAutoScanOff,  setPagAutoScanOff]  = useState(false);
   const [pagMetodoPago,   setPagMetodoPago]   = useState<'wallet' | 'cupo' | null>(null);
-  // Fase 71.2-E-G: misma idea que envIdemRef, para el pago QR.
-  const pagIdemRef = useRef<{ key: string; qrCode: string; valor: string } | null>(null);
+  // Guard síncrono; la identidad del pago QR vive en el journal durable.
+  const pagEnCurso = useRef(false);
+  const [pagPendiente, setPagPendiente] = useState(() => {
+    try { return !!user && !!intencionPendiente(user, '/api/qr/pagar'); } catch { return true; }
+  });
+  const [pagPendienteMsg, setPagPendienteMsg] = useState<string | null>(null);
 
   // XPAY-451 §3-6 (fix P4 de XPAY-450) — preview read-only del receptor
   // (Comercio + Tienda), resuelto por backend ANTES de habilitar cualquier
@@ -543,9 +559,11 @@ export function UserWalletPage() {
       setBrebLlave(llaveResp.data);
       setBrebRetiros(retirosResp.data);
       setBrebLlaveConocida(true);
+      return true;
     } catch {
       // Un fallo de lectura no significa que el usuario no tenga llave.
       setBrebLlaveError('No pudimos consultar tu llave Bre-B. Intenta de nuevo.');
+      return false;
     } finally {
       setBrebLlaveLoad(false);
     }
@@ -803,16 +821,16 @@ export function UserWalletPage() {
   // el mismo estado/efecto de escaneo que el botón manual usaba antes —
   // ningún handler financiero se modifica.
   useEffect(() => {
-    if (tab === 'enviar' && !envDest && !envManual && !envScanning && !envAutoScanOff) {
+    if (tab === 'enviar' && !envDest && !envManual && !envScanning && !envAutoScanOff && !envPendiente && !envSuccessModal) {
       setEnvScanning(true);
     }
-  }, [tab, envDest, envManual, envScanning, envAutoScanOff]);
+  }, [tab, envDest, envManual, envScanning, envAutoScanOff, envPendiente, envSuccessModal]);
 
   useEffect(() => {
-    if (tab === 'pagar' && !pagQrCode && !pagScanning && !pagAutoScanOff) {
+    if (tab === 'pagar' && !pagQrCode && !pagScanning && !pagAutoScanOff && !pagPendiente && !pagSuccess) {
       setPagScanning(true);
     }
-  }, [tab, pagQrCode, pagScanning, pagAutoScanOff]);
+  }, [tab, pagQrCode, pagScanning, pagAutoScanOff, pagPendiente, pagSuccess]);
 
   // Liberación explícita del flag al abandonar el tab — el guard `tab !==`
   // dentro de cada efecto de scanner ya detiene la cámara real; esto sólo
@@ -896,7 +914,7 @@ export function UserWalletPage() {
   // ── Transfer handler ──────────────────────────────────────────────────────
   async function handleEnviar(e: FormEvent) {
     e.preventDefault();
-    if (!miWallet) return;
+    if (!miWallet || !user || envEnCurso.current) return;
     const destId = envManual ? Number(envManualDest) : envDest;
     if (!destId || destId < 1) { setEnvMsg({ ok: false, text: 'Wallet destino inválido.' }); return; }
     if (destId === miWallet.idWallet) { setEnvMsg({ ok: false, text: 'No puedes transferirte a tu propia wallet.' }); return; }
@@ -908,15 +926,15 @@ export function UserWalletPage() {
     // En la descripción guardada solo va el usuario verificado, no el nombre.
     const descripcion = `Enviado a ${verificado.usuario} — Wallet #${destId}`;
     // Fase 71.2-E-G: misma clave si es un reintento del mismo intento
-    // (destino/valor/descripción sin cambios); clave nueva si algo cambió.
-    if (!envIdemRef.current
-      || envIdemRef.current.destId !== destId
-      || envIdemRef.current.valor !== envValor
-      || envIdemRef.current.descripcion !== descripcion) {
-      envIdemRef.current = { key: crypto.randomUUID(), destId, valor: envValor, descripcion };
-    }
+    // (descriptor canónico sin cambios); datos distintos se bloquean si hay uno pendiente.
+    let intento: IntentoFinanciero | null = null;
+    envEnCurso.current = true;
     setEnvBusy(true); setEnvMsg(null); opInProgressRef.current = true;
     try {
+      intento = await prepararIntencion(user, '/api/wallets/transferencia', { idWalletDestino: destId,
+        valor: Number(envValor), descripcion, usuarioDestinoEsperado: verificado.usuario });
+      setEnvPendiente(true);
+      actorFinanciero(user);
       // Fase 71.2-E-C: idWalletOrigen/creadoPor ya no se envían — el backend
       // los resuelve desde el JWT (ver TransferenciaWalletRequest).
       const r = await post<{ success: boolean; message?: string }>('/api/wallets/transferencia', {
@@ -925,9 +943,11 @@ export function UserWalletPage() {
         descripcion,
         usuarioDestinoEsperado: verificado.usuario,
         pin:                    envPin,
-      }, { 'Idempotency-Key': envIdemRef.current.key });
+      }, cabecerasFinancieras(user, intento.intencion));
+      actorFinanciero(user);
       if (r.success) {
-        envIdemRef.current = null;
+        finalizarIntencion(user, intento.intencion);
+        setEnvPendiente(false); setEnvPendienteMsg(null);
         await loadCuenta();
         // XPAY-426 (Block B) — destinatario/monto capturados de variables
         // locales ya validadas antes del POST, no del `data` de la respuesta.
@@ -949,20 +969,25 @@ export function UserWalletPage() {
         setEnvMsg({ ok: false, text: r.message ?? 'Error al transferir.' });
       }
     } catch (e) {
+      try { actorFinanciero(user); } catch (sesion) { setEnvMsg({ ok: false, text: (sesion as Error).message }); return; }
+      try { setEnvPendiente(!!intencionPendiente(user, '/api/wallets/transferencia')); } catch { setEnvPendiente(true); }
       // Cualquier 409 de la transferencia (destinatario que cambió o ya no
-      // coincide, o conflicto de idempotencia) no movió dinero: se descarta
+      // coincide, o conflicto de idempotencia): se conserva el journal y se descarta
       // el destino para que se vuelva a escanear o ingresar y se verifique
       // de nuevo. Se decide por el estado HTTP, no por el texto del mensaje.
       if ((e as { status?: number }).status === 409) {
-        envIdemRef.current = null;
         setEnvDest(null); setEnvDestUser(''); setEnvValor(''); setEnvNeedValor(false);
         setEnvPasted(''); setEnvManual(false); setEnvManualDest('');
         setEnvScanErr((e as Error).message);
       } else {
+        if (intento && !intento.recuperado && e instanceof ApiError && [400, 403, 404, 422, 428].includes(e.status)) {
+          finalizarIntencion(user, intento.intencion);
+          setEnvPendiente(false);
+        }
         setEnvMsg({ ok: false, text: (e as Error).message });
       }
     }
-    finally { setEnvBusy(false); setEnvPin(''); opInProgressRef.current = false; }
+    finally { envEnCurso.current = false; setEnvBusy(false); setEnvPin(''); opInProgressRef.current = false; }
   }
 
   // XPAY-426 (Block B) — único punto de cierre del modal de éxito: no hay
@@ -977,15 +1002,18 @@ export function UserWalletPage() {
   // ── QR Payment handler ────────────────────────────────────────────────────
   async function handlePagarQr(e: FormEvent) {
     e.preventDefault();
-    if (!miWallet || !pagQrCode) return;
+    if (!miWallet || !pagQrCode || !user || pagEnCurso.current) return;
     if (!esPinValido(pagPin)) { setPagMsg({ ok: false, text: MENSAJE_FORMATO_PIN }); return; }
     // Fase 71.2-E-G: misma clave si es un reintento del mismo intento
-    // (código QR/valor sin cambios); clave nueva si algo cambió.
-    if (!pagIdemRef.current || pagIdemRef.current.qrCode !== pagQrCode || pagIdemRef.current.valor !== pagValor) {
-      pagIdemRef.current = { key: crypto.randomUUID(), qrCode: pagQrCode, valor: pagValor };
-    }
+    // (QR/importe canónicos iguales); otro pago queda bloqueado mientras hay incertidumbre.
+    let intento: IntentoFinanciero | null = null;
+    pagEnCurso.current = true;
     setPagBusy(true); setPagMsg(null); opInProgressRef.current = true;
     try {
+      intento = await prepararIntencion(user, '/api/qr/pagar', { codigoQr: pagQrCode,
+        valor: Number(pagValor), descripcion: 'Pago con QR' });
+      setPagPendiente(true);
+      actorFinanciero(user);
       // Fase 71.2-E-D: idWalletUsuario/creadoPor ya no se envían — el backend
       // los resuelve desde el JWT (ver PagoQrRequest).
       // XPAY-451 §8 — se tipa y consume response.data (antes se ignoraba
@@ -995,24 +1023,71 @@ export function UserWalletPage() {
         '/api/qr/pagar', {
           codigoQr:    pagQrCode,
           valor:       Number(pagValor),
-          descripcion: 'Pago a Comercio Demo XPAY QA',
+          descripcion: 'Pago con QR',
           pin:         pagPin,
-        }, { 'Idempotency-Key': pagIdemRef.current.key });
+        }, cabecerasFinancieras(user, intento.intencion));
+      actorFinanciero(user);
       if (r.success && r.data) {
-        // XPAY-451 §7/9 (fix P1) — pagIdemRef se limpia igual que antes
+        // XPAY-451 §7/9 — solo un resultado confirmado cierra la intención
         // (un pago genuinamente nuevo después de este éxito debe generar su
         // propia clave); lo que cambia es que el formulario deja de ser el
         // estado visible: pagSuccess reemplaza al formulario por un estado
         // de éxito dedicado, y solo "Hacer otro pago" (resetPagar) puede
         // volver a habilitarlo — ver JSX de "Comprar con QR".
-        pagIdemRef.current = null;
+        finalizarIntencion(user, intento.intencion);
+        setPagPendiente(false); setPagPendienteMsg(null);
         setPagSuccess({ idVentaQr: r.data.idVentaQr, valor: r.data.valor });
         await loadCuenta();
       } else {
         setPagMsg({ ok: false, text: r.message ?? 'Error al pagar QR.' });
       }
-    } catch (e) { setPagMsg({ ok: false, text: (e as Error).message }); }
-    finally { setPagBusy(false); setPagPin(''); opInProgressRef.current = false; }
+    } catch (e) {
+      try { actorFinanciero(user); } catch (sesion) { setPagMsg({ ok: false, text: (sesion as Error).message }); return; }
+      try { setPagPendiente(!!intencionPendiente(user, '/api/qr/pagar')); } catch { setPagPendiente(true); }
+      if (intento && !intento.recuperado && e instanceof ApiError && [400, 403, 404, 422, 428].includes(e.status)) {
+        finalizarIntencion(user, intento.intencion);
+        setPagPendiente(false);
+      }
+      setPagMsg({ ok: false, text: (e as Error).message });
+    }
+    finally { pagEnCurso.current = false; setPagBusy(false); setPagPin(''); opInProgressRef.current = false; }
+  }
+
+  // Lectura del recibo propio por GUID: no necesita reconstruir el destino,
+  // la descripción ni el QR anterior, y nunca repite el POST financiero.
+  async function recuperarOperacionPendiente(tipo: 'transferencia' | 'qr') {
+    if (!user || envEnCurso.current || pagEnCurso.current) return;
+    const envio = tipo === 'transferencia';
+    const ruta = envio ? '/api/wallets/transferencia' : '/api/qr/pagar';
+    const mensaje = envio ? setEnvPendienteMsg : setPagPendienteMsg;
+    envEnCurso.current = true; pagEnCurso.current = true;
+    setRecuperandoOperacion(tipo); mensaje(null);
+    try {
+      const pendiente = intencionPendiente(user, ruta);
+      if (!pendiente) throw new Error('No hay una operación pendiente para consultar.');
+      const r = await get<{ success: boolean; data?: { idTransaccion?: number; idWalletDestino?: number; idVentaQr?: number; valor: number } }>(
+        `/api/wallets/intentos/${tipo}/${pendiente.key}`);
+      actorFinanciero(user);
+      const id = envio ? r.data?.idTransaccion : r.data?.idVentaQr;
+      if (!r.success || !Number.isSafeInteger(id) || Number(id) <= 0 || r.data?.valor !== pendiente.importe
+        || envio && (!Number.isSafeInteger(r.data?.idWalletDestino) || Number(r.data?.idWalletDestino) <= 0))
+        throw new Error('No pudimos confirmar el comprobante. Conservamos tu operación pendiente.');
+      finalizarIntencion(user, pendiente);
+      if (envio) {
+        setEnvPendiente(false); setEnvMsg(null); setEnvPin(''); setEnvDest(null); setEnvValor('');
+        setEnvSuccessModal({ valor: r.data.valor, destino: `Wallet #${r.data.idWalletDestino}` });
+      } else {
+        setPagPendiente(false); setPagMsg(null); setPagPin(''); setPagQrCode(''); setPagPreview(null);
+        setPagSuccess({ idVentaQr: Number(id), valor: r.data.valor });
+      }
+      await loadCuenta();
+    } catch (err) {
+      mensaje(err instanceof ApiError && err.status === 404
+        ? 'Aún no hay un resultado confirmado. Consulta de nuevo o reintenta con los mismos datos. Si no los tienes, contacta a XPAY antes de hacer otro pago.'
+        : err instanceof Error ? err.message : 'No pudimos consultar la operación. Intenta consultar de nuevo.');
+    } finally {
+      envEnCurso.current = false; pagEnCurso.current = false; setRecuperandoOperacion(null);
+    }
   }
 
   // ── KYC: iniciar verificación Veriff ─────────────────────────────────────
@@ -1083,6 +1158,7 @@ export function UserWalletPage() {
   // la llave que el propio usuario ya registró.
   async function handleVerificarLlaveReal(e: FormEvent) {
     e.preventDefault();
+    if (realUncertain || realReintento && !realReverificar || realEnCurso.current) return;
     if (!realKeyValueInput.trim()) {
       setRealResolveMsg({ ok: false, text: 'Ingresa el valor de tu llave para confirmarla.' });
       return;
@@ -1096,6 +1172,9 @@ export function UserWalletPage() {
       );
       if (r.success && r.data) {
         setRealResolveResult(r.data);
+        if (realReverificar) {
+          setRealStep('confirmar'); setRealReverificar(false); setRealNecesitaReverificar(false);
+        }
         setRealKeyValueInput('');
         setRealResolveMsg({ ok: true, text: 'Llave verificada con Passport.' });
         await loadBreb();
@@ -1140,25 +1219,32 @@ export function UserWalletPage() {
   const CONFIRMAR_RETIRO_TIMEOUT_MS = 45_000;
 
   async function handleConfirmarRetiroReal() {
-    if (realConfirmBusy) return; // protección contra doble clic — se mantiene intacta
+    if (!user || realEnCurso.current || realUncertain || realReverificar) return;
     const val = Number(realMonto);
     if (!val || val <= 0) { setRealConfirmMsg({ ok: false, text: 'Monto inválido.' }); return; }
     if (!esPinValido(realPin)) { setRealConfirmMsg({ ok: false, text: MENSAJE_FORMATO_PIN }); return; }
-    setRealConfirmBusy(true);
+    let intento: IntentoFinanciero | null = null;
+    realEnCurso.current = true; setRealConfirmBusy(true);
     setRealConfirmMsg(null);
     setRealUncertain(false);
     try {
+      intento = await prepararIntencion(user, '/api/breb/retiros/real', { Monto: val });
+      actorFinanciero(user);
       const r = await post<{ success: boolean; data?: RetiroReal; message?: string; warning?: string }>(
         '/api/breb/retiros/real',
         { Monto: val, Pin: realPin },
-        undefined,
+        cabecerasFinancieras(user, intento.intencion),
         CONFIRMAR_RETIRO_TIMEOUT_MS,
       );
+      actorFinanciero(user);
       if (r.success && r.data) {
+        vincularIntencion(user, intento.intencion, r.data.idBrebRetiro);
+        if (['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(r.data.estado)) finalizarIntencion(user, intento.intencion);
         setRealRetiroResult(r.data);
         setRealConfirmMsg({ ok: true, text: r.warning ?? retiroRealMensaje(r.data.estado, r.data.motivoRechazo) });
         await loadCuenta();
       } else {
+        setRealUncertain(true);
         setRealConfirmMsg({ ok: false, text: r.message ?? 'No se pudo procesar el retiro.' });
       }
     } catch (err) {
@@ -1169,27 +1255,43 @@ export function UserWalletPage() {
         // incertidumbre, nunca a un mensaje de error normal.
         setRealUncertain(true);
       } else {
+        try { actorFinanciero(user); } catch (sesion) { setRealConfirmMsg({ ok: false, text: (sesion as Error).message }); return; }
+        if (intento && err instanceof ApiError && err.status === 400 && err.codigo === 'RESOLUCION_VENCIDA') {
+          setRealUncertain(true); setRealNecesitaReverificar(true); setRealPuedeReintentar(false);
+        } else if (intento && !intento.recuperado && err instanceof ApiError && [400, 403, 404, 422, 428].includes(err.status))
+          finalizarIntencion(user, intento.intencion);
+        else if (intento) setRealUncertain(true);
         setRealConfirmMsg({ ok: false, text: (err as Error).message || 'No se pudo procesar el retiro.' });
       }
     } finally {
+      realEnCurso.current = false;
       setRealConfirmBusy(false);
       setRealPin('');
     }
   }
 
-  // XPAY-377 FASE 5 — reconciliación segura tras un timeout: el cliente
-  // NUNCA tuvo un id_breb_retiro (la respuesta que lo traía es
-  // exactamente la que no llegó) — por eso se recarga la lista completa
-  // de "mis retiros" (ya existente, GET /api/breb/mis-retiros) en vez de
-  // pedir un id. El usuario ve si algo se creó, sin adivinar ningún
-  // identificador.
+  // Recupera el retiro por el GUID que se guardó antes del POST, sin
+  // resolver la llave ni reenviar dinero. Un 404 puede ser una transacción
+  // aún en curso: conserva el GUID para un reintento explícito del usuario.
   async function handleVerMisRetirosTrasIncertidumbre() {
     setRealCheckBusy(true);
     setRealCheckMsg(null);
+    setRealPuedeReintentar(false);
     try {
-      await loadBreb();
+      if (!user) throw new Error('Vuelve a ingresar.');
+      const pendiente = intencionPendiente(user, '/api/breb/retiros/real');
+      if (pendiente) {
+        const recuperado = await get<{ success: boolean; data?: RetiroReal }>(`/api/breb/retiros/real/intentos/${pendiente.key}`);
+        actorFinanciero(user);
+        if (!recuperado.success || !recuperado.data) throw new Error('No pudimos confirmar tu retiro.');
+        vincularIntencion(user, pendiente, recuperado.data.idBrebRetiro);
+        setRealRetiroResult(recuperado.data); setRealUncertain(false);
+        if (['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(recuperado.data.estado)) finalizarIntencion(user, pendiente);
+      }
+      if (!await loadBreb()) throw new Error('No pudimos actualizar la lista de retiros. Intenta consultar de nuevo.');
       setRealCheckMsg({ ok: true, text: 'Lista de retiros actualizada — revisa el más reciente abajo.' });
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) setRealPuedeReintentar(true);
       setRealCheckMsg({ ok: false, text: (err as Error).message || 'No se pudo consultar tus retiros.' });
     } finally {
       setRealCheckBusy(false);
@@ -1210,6 +1312,10 @@ export function UserWalletPage() {
         {},
       );
       if (r.success && r.data) {
+        if (user && ['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(r.data.estado)) {
+          const pendiente = intencionPendiente(user, '/api/breb/retiros/real');
+          if (pendiente?.recurso === r.data.idBrebRetiro) finalizarIntencion(user, pendiente);
+        }
         setRealRetiroResult(r.data);
         setRealCheckMsg({ ok: true, text: retiroRealMensaje(r.data.estado, r.data.motivoRechazo) });
         await loadCuenta();
@@ -1225,6 +1331,7 @@ export function UserWalletPage() {
   }
 
   function resetRetiroRealFlow() {
+    if (realRetiroResult && !['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(realRetiroResult.estado) || realUncertain) return;
     setRealStep('monto');
     setRealMonto('');
     setRealMontoErr(null);
@@ -1232,16 +1339,19 @@ export function UserWalletPage() {
     setRealRetiroResult(null);
     setRealUncertain(false);
     setRealCheckMsg(null);
+    setRealPuedeReintentar(false); setRealReintento(false);
+    setRealNecesitaReverificar(false); setRealReverificar(false);
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
   function resetEnviar() {
+    if (envEnCurso.current) return;
     setEnvDest(null); setEnvDestUser(''); setEnvValor(''); setEnvNeedValor(false);
     setEnvMsg(null); setEnvScanErr(null); setEnvPasted(''); setEnvManual(false); setEnvManualDest('');
     setEnvScanning(false); setEnvAutoScanOff(false);
-    envIdemRef.current = null; // Fase 71.2-E-G: cambio material del formulario → clave nueva en el próximo intento
   }
   function resetPagar() {
+    if (pagEnCurso.current) return;
     setPagQrCode(''); setPagValor(''); setPagNeedValor(false);
     setPagMsg(null); setPagScanErr(null); setPagPasted('');
     setPagScanning(false); setPagAutoScanOff(false); setPagMetodoPago(null);
@@ -1250,7 +1360,6 @@ export function UserWalletPage() {
     // también el preview y el estado de éxito — un QR/pago anterior nunca
     // debe quedar visible al iniciar un flujo nuevo.
     setPagPreview(null); setPagPreviewErr(null); setPagSuccess(null);
-    pagIdemRef.current = null; // Fase 71.2-E-G: cambio material del formulario → clave nueva en el próximo intento
   }
 
   // ── Early return ──────────────────────────────────────────────────────────
@@ -1546,6 +1655,16 @@ export function UserWalletPage() {
       {tab === 'enviar' && (
         <div className="wallet-send">
           <h3 className="wallet-send-title">Enviar dinero</h3>
+          {envPendiente && (!envBusy || recuperandoOperacion === 'transferencia') && (
+            <section className="wallet-send-msg" aria-label="Transferencia pendiente">
+              <p>Hay una transferencia pendiente de confirmar. Consulta su resultado antes de hacer otra.</p>
+              <button type="button" className="wallet-send-secondary-btn" disabled={!!recuperandoOperacion || envBusy}
+                onClick={() => void recuperarOperacionPendiente('transferencia')}>
+                {recuperandoOperacion === 'transferencia' ? 'Consultando...' : 'Consultar transferencia pendiente'}
+              </button>
+              {envPendienteMsg && <p role="alert">{envPendienteMsg}</p>}
+            </section>
+          )}
 
           {/* XPAY-390 R4 — el escaneo se inicia automáticamente al entrar
               (ver efecto "Auto-inicio de escaneo" más arriba); ya no exige
@@ -1651,7 +1770,7 @@ export function UserWalletPage() {
                   <span>{envDestVerificando ? 'Verificando destinatario…' : `Wallet #${envDest}`}</span>
                 )}
                 {' '}
-                <button className="wallet-send-link-btn" onClick={resetEnviar}>✕ Cambiar</button>
+                <button className="wallet-send-link-btn" disabled={envBusy} onClick={resetEnviar}>✕ Cambiar</button>
               </div>
               {envDestErr && <div className="wallet-send-error">{envDestErr}</div>}
 
@@ -1664,6 +1783,7 @@ export function UserWalletPage() {
                     type="number"
                     className="wallet-send-input"
                     value={envValor}
+                    disabled={envBusy}
                     onChange={e => setEnvValor(e.target.value)}
                     required
                     min={1}
@@ -1717,8 +1837,18 @@ export function UserWalletPage() {
       {tab === 'pagar' && (
         <div className="wallet-pay">
           <h3 className="wallet-pay-title">Comprar con QR</h3>
+          {pagPendiente && (!pagBusy || recuperandoOperacion === 'qr') && (
+            <section className="wallet-pay-msg" aria-label="Pago QR pendiente">
+              <p>Hay un pago QR pendiente de confirmar. Consulta su resultado antes de hacer otro.</p>
+              <button type="button" className="wallet-pay-secondary-btn" disabled={!!recuperandoOperacion || pagBusy}
+                onClick={() => void recuperarOperacionPendiente('qr')}>
+                {recuperandoOperacion === 'qr' ? 'Consultando...' : 'Consultar pago QR pendiente'}
+              </button>
+              {pagPendienteMsg && <p role="alert">{pagPendienteMsg}</p>}
+            </section>
+          )}
 
-          {!pagQrCode && (
+          {!pagQrCode && !pagSuccess && (
             <div className="wallet-pay-scan">
               {/* Con el lector abierto, el título lo muestra QrScannerOverlay. */}
               {!pagScanning && <p className="wallet-pay-scan-title">Escanea el QR del comercio</p>}
@@ -1763,7 +1893,7 @@ export function UserWalletPage() {
             </div>
           )}
 
-          {pagQrCode && pagSuccess && (
+          {pagSuccess && (
             // XPAY-451 §7-9 (fix P1 de XPAY-450) — estado de éxito dedicado:
             // reemplaza por completo el formulario/badge/preview mientras
             // esté poblado. idVentaQr/valor vienen de response.data del
@@ -1793,7 +1923,7 @@ export function UserWalletPage() {
                 <span className="wallet-pay-confirmed-badge">QR comercio leído</span>
                 {' → '}<code className="wallet-pay-confirmed-code">{pagQrCode}</code>
                 {' '}
-                <button className="wallet-pay-link-btn" onClick={resetPagar}>✕ Cambiar</button>
+                <button className="wallet-pay-link-btn" disabled={pagBusy} onClick={resetPagar}>✕ Cambiar</button>
               </div>
 
               {/* ── Preview read-only del receptor (XPAY-451 §3-6, fix P4
@@ -1856,6 +1986,7 @@ export function UserWalletPage() {
                         type="number"
                         className="wallet-pay-input"
                         value={pagValor}
+                        disabled={pagBusy}
                         onChange={e => setPagValor(e.target.value)}
                         required
                         min={1}
@@ -1884,7 +2015,7 @@ export function UserWalletPage() {
                     >
                       {pagBusy ? 'Procesando...' : 'Pagar QR con Wallet'}
                     </button>
-                    <button type="button" className="wallet-pay-secondary-btn wallet-pay-change-method-btn"
+                    <button type="button" disabled={pagBusy} className="wallet-pay-secondary-btn wallet-pay-change-method-btn"
                       onClick={() => setPagMetodoPago(null)}>
                       ← Cambiar método
                     </button>
@@ -2130,7 +2261,7 @@ export function UserWalletPage() {
                     autoComplete="off"
                   />
                 </label>
-                <button type="submit" className="btn-breb" disabled={realResolveBusy || !realKeyValueInput.trim()}>
+                  <button type="submit" className="btn-breb" disabled={realUncertain || realReintento && !realReverificar || realConfirmBusy || realResolveBusy || !realKeyValueInput.trim()}>
                   {realResolveBusy ? 'Verificando con Passport...' : 'Verificar mi llave'}
                 </button>
                 {realResolveMsg && (
@@ -2161,7 +2292,7 @@ export function UserWalletPage() {
               )}
 
               {/* Monto — sólo visible una vez que hay una verificación de esta sesión */}
-              {realResolveResult && realStep === 'monto' && !realRetiroResult && (
+              {realResolveResult && realStep === 'monto' && !realRetiroResult && !realUncertain && !realReintento && (
                 <form className="breb-form" onSubmit={handleContinuarRetiroReal}>
                   <label>
                     Monto a retirar (COP)
@@ -2182,17 +2313,17 @@ export function UserWalletPage() {
               )}
 
               {/* Confirmación explícita — separada del ingreso de monto (FASE 4) */}
-              {realResolveResult && realStep === 'confirmar' && !realRetiroResult && !realUncertain && (
+              {(realResolveResult || realReintento) && realStep === 'confirmar' && !realRetiroResult && !realUncertain && (
                 <div className="breb-real-confirm-card" data-testid="breb-real-confirm">
                   <h4>Confirma tu retiro</h4>
                   <dl className="breb-real-destino-list">
                     <dt>Retiras</dt><dd>{fmtMoney(Number(realMonto))}</dd>
                     <dt>Desde</dt><dd>Wallet XPAY</dd>
                     <dt>Hacia</dt><dd>Mi llave Bre-B {brebLlave.keyValueMasked}</dd>
-                    {realResolveResult.cuentaMasked && (
+                    {realResolveResult?.cuentaMasked && (
                       <><dt>Cuenta destino</dt><dd>{realResolveResult.cuentaMasked}</dd></>
                     )}
-                    {realResolveResult.entidadFinanciera && (
+                    {realResolveResult?.entidadFinanciera && (
                       <><dt>Institución</dt><dd>{realResolveResult.entidadFinanciera}</dd></>
                     )}
                   </dl>
@@ -2223,7 +2354,7 @@ export function UserWalletPage() {
                     <button
                       type="button"
                       className="wallet-send-link-btn"
-                      disabled={realConfirmBusy}
+                      disabled={realConfirmBusy || realReintento}
                       onClick={() => setRealStep('monto')}
                     >
                       ← Cambiar monto
@@ -2251,8 +2382,7 @@ export function UserWalletPage() {
                 <div className="breb-real-result-card breb-real-result--desconocido" data-testid="breb-real-uncertain">
                   <h4>No pudimos confirmar todavía el resultado de tu retiro</h4>
                   <p className="breb-confirm-text">
-                    No vuelvas a intentarlo. Es posible que el servidor ya haya recibido la operación aunque tu
-                    celular no recibió la respuesta a tiempo. Consulta el estado antes de realizar otra operación.
+                    No vuelvas a intentarlo como un retiro nuevo. Consulta su estado para continuar con seguridad.
                   </p>
                   <button
                     type="button"
@@ -2265,6 +2395,24 @@ export function UserWalletPage() {
                   {realCheckMsg && (
                     <span className={realCheckMsg.ok ? 'breb-msg-ok' : 'breb-msg-err'}>{realCheckMsg.text}</span>
                   )}
+                  {realPuedeReintentar && !realNecesitaReverificar && <button type="button" className="btn-breb" onClick={() => {
+                    try {
+                      if (!user) return;
+                      const pendiente = intencionPendiente(user, '/api/breb/retiros/real');
+                      if (!pendiente) return;
+                      setRealMonto(String(pendiente.importe)); setRealReintento(true);
+                      setRealStep('confirmar'); setRealUncertain(false); setRealPuedeReintentar(false);
+                    } catch (err) { setRealCheckMsg({ ok: false, text: (err as Error).message }); }
+                  }}>Reintentar el mismo retiro</button>}
+                  {realNecesitaReverificar && <button type="button" className="btn-breb" onClick={() => {
+                    try {
+                      if (!user) return;
+                      const pendiente = intencionPendiente(user, '/api/breb/retiros/real');
+                      if (!pendiente) return;
+                      setRealMonto(String(pendiente.importe)); setRealReintento(true); setRealReverificar(true);
+                      setRealResolveResult(null); setRealConfirmMsg(null); setRealStep('monto'); setRealUncertain(false);
+                    } catch (err) { setRealCheckMsg({ ok: false, text: (err as Error).message }); }
+                  }}>Volver a verificar mi llave</button>}
                   {brebRetiros.length > 0 && (
                     <ul className="breb-real-uncertain-list">
                       {brebRetiros.slice(0, 3).map(r => (
@@ -2318,7 +2466,7 @@ export function UserWalletPage() {
                       )}
                     </>
                   )}
-                  <button type="button" className="wallet-send-link-btn" onClick={resetRetiroRealFlow}>
+                  <button type="button" className="wallet-send-link-btn" disabled={!['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(realRetiroResult.estado)} onClick={resetRetiroRealFlow}>
                     Hacer otro retiro
                   </button>
                 </div>

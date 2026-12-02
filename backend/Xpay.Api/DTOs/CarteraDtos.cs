@@ -119,6 +119,13 @@ public record SimulacionResultDto(
     List<CuotaSimuladaDto> Cuotas);
 
 // ── Confirmación real de utilización ────────────────────────────────────
+public record ConfirmarAvanceWalletRequest(
+    string TipoUtilizacion,
+    decimal ValorCapital,
+    int PlazoMeses,
+    string Frecuencia = "MENSUAL",
+    string? Pin = null);
+
 public record ConfirmacionUtilizacionDto(
     long    IdUtilizacion,
     string  TipoUtilizacion,

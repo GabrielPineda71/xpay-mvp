@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
@@ -41,7 +43,7 @@ public class LibranzaAnticipoService
         var convenio = await _db.LibranzaEmpresasConvenio.FindAsync(empleado.IdConvenio)
             ?? throw new InvalidOperationException("Convenio del empleado no encontrado.");
 
-        var cortes = await _db.LibranzaEmpleadoCortesPago
+        var cortes = await _db.LibranzaEmpleadoCortesPago.AsNoTracking()
             .Where(c => c.IdEmpleado == idEmpleado && c.Estado == "ACTIVO")
             .OrderBy(c => c.DiaPago)
             .ToListAsync();
@@ -159,7 +161,7 @@ public class LibranzaAnticipoService
     }
 
     private async Task<LibranzaParametrosEmpresa?> ObtenerParametrosAsync(long idConvenio) =>
-        await _db.LibranzaParametrosEmpresas
+        await _db.LibranzaParametrosEmpresas.AsNoTracking()
             .Where(p => p.IdConvenio == idConvenio && p.Estado == "ACTIVO")
             .OrderByDescending(p => p.IdParametro)
             .FirstOrDefaultAsync();
@@ -232,12 +234,14 @@ public class LibranzaAnticipoService
     // wallet_saldos (mismo lock que la reserva Bre-B: sin lost update), una
     // sola transacción y asiento balanceado.
     public async Task<IdempotentOperationResult<AnticipoResponse>> SolicitarAnticipoAsync(
-        long idUsuario, SolicitarAnticipoRequest req, Guid idempotencyKey)
+        long idUsuario, SolicitarAnticipoRequest req, Guid idempotencyKey, PruebaPinTransaccional pruebaPin)
     {
         if (idempotencyKey == Guid.Empty)
             throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
         if (req.ValorSolicitado <= 0)
             throw new InvalidOperationException("El valor solicitado debe ser mayor a cero.");
+        if (pruebaPin is null) throw new PruebaPinTransaccionalException(ResultadoPin.NoConfigurado);
+        pruebaPin.ExigirActor(idUsuario);
 
         // Piloto PROD — solo el interruptor: el límite del anticipo sigue siendo
         // el porcentaje parametrizado del pago de nómina y el cupo disponible.
@@ -271,10 +275,12 @@ public class LibranzaAnticipoService
                 _db.ChangeTracker.Clear();
                 try
                 {
-                    return await IdempotencyStore.ResolverReplayAsync<AnticipoResponse>(
+                    _ = await IdempotencyStore.ResolverReplayAsync<JsonElement>(
                         _db, idUsuario, endpoint, idempotencyKey, requestHash);
+                    return new(await ObtenerIntentoPropioAsync(idUsuario, idempotencyKey)
+                        ?? throw new IdempotencyUnavailableException("No pudimos recuperar el anticipo. Conserva la misma solicitud."), true);
                 }
-                catch (InvalidOperationException exReplay)
+                catch (Exception exReplay) when (exReplay is InvalidOperationException or JsonException)
                 {
                     // P0 F.3 - replay de clave existente cuya respuesta no puede
                     // reconstruirse: resultado INCIERTO (503), nunca rechazo
@@ -290,6 +296,8 @@ public class LibranzaAnticipoService
                 }
             }
 
+            await pruebaPin.RevalidarAsync(_db, idUsuario);
+
             var asoc = await _db.LibranzaEmpleadoUsuarios
                 .FirstOrDefaultAsync(a => a.IdUsuario == idUsuario && a.Estado == "ACTIVO")
                 ?? throw new UnauthorizedAccessException("No tiene un perfil de empleado de libranza asociado.");
@@ -304,6 +312,7 @@ public class LibranzaAnticipoService
                 .FromSqlInterpolated($"SELECT * FROM libranza_empleados WITH (UPDLOCK, ROWLOCK) WHERE id_empleado = {asoc.IdEmpleado}")
                 .FirstOrDefaultAsync()
                 ?? throw new InvalidOperationException("Empleado no encontrado.");
+            await _db.Entry(empleado).ReloadAsync();
             if (empleado.Estado != "ACTIVO")
                 throw new InvalidOperationException("El empleado no está activo.");
 
@@ -314,6 +323,7 @@ public class LibranzaAnticipoService
 
             var convenio = await _db.LibranzaEmpresasConvenio.FindAsync(empleado.IdConvenio)
                 ?? throw new InvalidOperationException("Convenio no encontrado.");
+            await _db.Entry(convenio).ReloadAsync();
             if (convenio.Estado != "ACTIVO")
                 throw new InvalidOperationException("El convenio no está activo.");
 
@@ -343,7 +353,7 @@ public class LibranzaAnticipoService
                 throw new InvalidOperationException(
                     $"El valor solicitado ({req.ValorSolicitado:0.00}) supera el cupo disponible ({corte.CupoDisponible:0.00}).");
 
-            var rango = await _db.LibranzaRangosCobro
+            var rango = await _db.LibranzaRangosCobro.AsNoTracking()
                 .Where(r => r.IdConvenio == convenio.IdConvenio
                          && r.Estado == "ACTIVO"
                          && r.ValorDesde <= req.ValorSolicitado
@@ -383,6 +393,7 @@ public class LibranzaAnticipoService
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {idWallet}")
                 .FirstOrDefaultAsync()
                 ?? throw new InvalidOperationException("La wallet no tiene registro de saldo.");
+            await _db.Entry(saldo).ReloadAsync();
 
             var now = DateTime.UtcNow;
 
@@ -495,10 +506,8 @@ public class LibranzaAnticipoService
 
             // Respuesta ORIGINAL persistida para el replay de la misma clave.
             var resultado     = ToAnticipoResponse(anticipo);
-            var respuestaJson = System.Text.Json.JsonSerializer.Serialize(resultado);
-            if (respuestaJson.Length > 1000)
-                throw new InvalidOperationException(
-                    "La respuesta del desembolso excede el límite de almacenamiento de idempotencia.");
+            var respuestaJson = JsonSerializer.Serialize(new AnticipoReplay(1, anticipo.IdAnticipo,
+                req.FechaSimulada, resultado.FechaSolicitud, resultado.UpdatedAt));
             IdempotencyStore.MarcarCompletada(idem, httpStatus: 200,
                 idRecurso: anticipo.IdAnticipo,
                 idTransaccionLedger: ledgerTx.IdTransaccionLedger,
@@ -519,6 +528,80 @@ public class LibranzaAnticipoService
             throw;
         }
     }
+
+    private sealed record AnticipoReplay(int Version, long IdAnticipo, string? FechaIntencion,
+        DateTime FechaSolicitud, DateTime? UpdatedAt);
+
+    // Local committed receipt only. An inactive employee or a later payroll
+    // payment does not rewrite this original disbursement or cause new money.
+    public async Task<AnticipoResponse?> ObtenerIntentoPropioAsync(long usuario, Guid key)
+    {
+        if (key == Guid.Empty) return null;
+        var row = await _db.WalletIdempotencias.AsNoTracking().SingleOrDefaultAsync(i => i.IdUsuario == usuario
+            && i.Endpoint == IdempotencyEndpoints.LibranzaAnticipoDesembolso && i.IdempotencyKey == key);
+        if (row is null || row.Estado != "COMPLETADA") return null;
+        try
+        {
+            if (row.HttpStatus != 200 || row.IdRecurso is null || row.IdTransaccionLedger is null || row.FechaCompletado is null
+                || row.RequestHash.Length != 32 || string.IsNullOrWhiteSpace(row.RespuestaDataJson)) throw new InvalidOperationException();
+            using var json = JsonDocument.Parse(row.RespuestaDataJson);
+            AnticipoResponse? legado = null;
+            AnticipoReplay? snapshot;
+            if (json.RootElement.TryGetProperty("Version", out _)) snapshot = json.RootElement.Deserialize<AnticipoReplay>();
+            else
+            {
+                legado = json.RootElement.Deserialize<AnticipoResponse>() ?? throw new InvalidOperationException();
+                snapshot = new(1, legado.IdAnticipo, null, legado.FechaSolicitud, legado.UpdatedAt);
+            }
+            if (snapshot is null || snapshot.Version != 1 || snapshot.IdAnticipo <= 0 || snapshot.IdAnticipo != row.IdRecurso
+                || snapshot.FechaSolicitud == default || snapshot.UpdatedAt is null) throw new InvalidOperationException();
+            var a = await _db.LibranzaAnticipos.AsNoTracking().SingleOrDefaultAsync(a => a.IdAnticipo == snapshot.IdAnticipo && a.IdUsuario == usuario);
+            if (a is null || a.IdTransaccionLedgerDesembolso != row.IdTransaccionLedger || a.MomentoCobroComision != MomentoCobroHabilitado
+                || a.ValorSolicitado <= 0 || a.ValorNetoDesembolsado != a.ValorSolicitado
+                || a.ValorTotalACobrar != a.ValorSolicitado + a.ValorComision + a.ValorIva
+                || (a.FechaSolicitud - snapshot.FechaSolicitud).Duration() > TimeSpan.FromMilliseconds(1)
+                || !await (from actor in _db.Usuarios.AsNoTracking() join w in _db.Wallets.AsNoTracking() on (long?)actor.IdPersona equals w.IdPersona
+                    where actor.IdUsuario == usuario && w.IdWallet == a.IdWallet && w.TipoWallet == "PERSONA" select w.IdWallet).AnyAsync())
+                throw new InvalidOperationException();
+            var fecha = a.FechaSimulada?.ToString("yyyy-MM-dd");
+            var hash = IdempotencyHashHelper.ComputeAnticipoLibranzaHash(usuario, a.ValorSolicitado, snapshot.FechaIntencion);
+            var hashValido = CryptographicOperations.FixedTimeEquals(row.RequestHash, hash);
+            if (legado is not null)
+                hashValido |= CryptographicOperations.FixedTimeEquals(row.RequestHash,
+                    IdempotencyHashHelper.ComputeAnticipoLibranzaHash(usuario, a.ValorSolicitado, fecha));
+            if (!hashValido || snapshot.FechaIntencion is not null && snapshot.FechaIntencion != fecha
+                || !await _db.LedgerTransacciones.AsNoTracking().AnyAsync(t => t.IdTransaccionLedger == row.IdTransaccionLedger
+                    && t.CreadoPor == usuario && t.TipoTransaccion == "LIBRANZA_ANTICIPO_DESEMBOLSO" && t.ReferenciaTipo == "libranza_anticipos"
+                    && t.ReferenciaId == a.IdAnticipo && t.ValorTotal == a.ValorSolicitado && t.Estado == "REGISTRADA")
+                || !await _db.WalletMovimientos.AsNoTracking().AnyAsync(m => m.IdTransaccionLedger == row.IdTransaccionLedger
+                    && m.IdWallet == a.IdWallet && m.CreadoPor == usuario && m.TipoMovimiento == "ANTICIPO_NOMINA" && m.Naturaleza == "C"
+                    && m.Valor == a.ValorNetoDesembolsado && m.ReferenciaTipo == "libranza_anticipos" && m.ReferenciaId == a.IdAnticipo
+                    && m.Estado == "APLICADO" && m.SaldoDespues == m.SaldoAntes + a.ValorNetoDesembolsado))
+                throw new InvalidOperationException();
+            var asientos = await _db.LedgerMovimientos.AsNoTracking().Where(m => m.IdTransaccionLedger == row.IdTransaccionLedger).ToListAsync();
+            if (asientos.Any(m => m.Valor <= 0 || m.Naturaleza is not ("D" or "C"))
+                || asientos.Where(m => m.Naturaleza == "D").Sum(m => m.Valor) != a.ValorNetoDesembolsado
+                || asientos.Where(m => m.Naturaleza == "C").Sum(m => m.Valor) != a.ValorNetoDesembolsado)
+                throw new InvalidOperationException();
+            var esperado = ToAnticipoResponse(a);
+            esperado.Estado = "DESEMBOLSADO"; esperado.IdTransaccionLedgerPago = null; esperado.ReferenciaPago = null;
+            esperado.FechaSolicitud = snapshot.FechaSolicitud; esperado.UpdatedAt = snapshot.UpdatedAt;
+            if (legado is not null && !ContratoAnticipoIgual(legado, esperado)) throw new InvalidOperationException();
+            return esperado;
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        { throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante del anticipo. Conserva la misma solicitud."); }
+    }
+
+    private static bool ContratoAnticipoIgual(AnticipoResponse a, AnticipoResponse b) =>
+        a.IdAnticipo == b.IdAnticipo && a.IdConvenio == b.IdConvenio && a.IdEmpleado == b.IdEmpleado
+        && a.FechaSimulada == b.FechaSimulada && a.DiaPagoCorte == b.DiaPagoCorte && a.FechaPagoProgramada == b.FechaPagoProgramada
+        && a.ValorPagoProgramado == b.ValorPagoProgramado && a.PorcentajeCupo == b.PorcentajeCupo && a.ValorCupoBase == b.ValorCupoBase
+        && a.ValorSolicitado == b.ValorSolicitado && a.ValorComision == b.ValorComision && a.ValorIva == b.ValorIva
+        && a.ValorTotalACobrar == b.ValorTotalACobrar && a.ValorNetoDesembolsado == b.ValorNetoDesembolsado
+        && a.MomentoCobroComision == b.MomentoCobroComision && a.Estado == b.Estado
+        && a.IdTransaccionLedgerDesembolso == b.IdTransaccionLedgerDesembolso && a.IdTransaccionLedgerPago == b.IdTransaccionLedgerPago
+        && a.ReferenciaPago == b.ReferenciaPago && a.FechaSolicitud == b.FechaSolicitud && a.UpdatedAt == b.UpdatedAt;
 
     // ── Cobros de empresa ─────────────────────────────────────────────────────
 

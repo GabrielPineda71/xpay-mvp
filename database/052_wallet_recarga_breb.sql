@@ -99,7 +99,10 @@ IF EXISTS (
         ('dbo.wallet_recargas_breb', 'uq_wrb_evento', 'id_evento_settled')
     ) esperado(tabla, indice, columna)
     LEFT JOIN sys.indexes i ON i.object_id = OBJECT_ID(esperado.tabla) AND i.name = esperado.indice
-    WHERE i.index_id IS NULL OR i.is_unique = 0 OR i.is_disabled = 1 OR i.has_filter = 1
+    WHERE i.index_id IS NULL OR i.is_unique = 0 OR i.is_disabled = 1 OR (i.has_filter = 1 AND NOT (
+        esperado.tabla = 'dbo.wallet_recargas_breb' AND esperado.indice = 'uq_wrb_evento'
+        AND OBJECT_ID('dbo.wallet_recargas_breb_inbox', 'U') IS NOT NULL
+        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','') = 'ID_EVENTO_SETTLEDISNOTNULL'))
         OR ISNULL(INDEX_COL(esperado.tabla, i.index_id, 1), '') <> esperado.columna
         OR INDEX_COL(esperado.tabla, i.index_id, 2) IS NOT NULL)
     THROW 59522, N'Migración 052 requiere unicidad de QR, referencia, pago y asiento.', 1;

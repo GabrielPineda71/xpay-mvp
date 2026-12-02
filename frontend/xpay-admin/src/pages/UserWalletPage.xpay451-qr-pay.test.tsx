@@ -93,6 +93,9 @@ function renderWalletAt(initialTab = 'pagar') {
 }
 
 beforeEach(() => {
+  localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify(mockUser));
+  localStorage.setItem('xpay_token', mockUser.token);
   resolverMode = 'ok';
   mockGet.mockReset();
   mockPost.mockReset();

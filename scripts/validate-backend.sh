@@ -54,9 +54,15 @@ post_auth_json() {
 # de una respuesta de error (4xx), que curl -f descarta. Devuelve
 # "<http_code>\n<body>" en una sola cadena, separados por salto de línea.
 post_auth_json_status() {
-  local token="$1" url="$2" body="$3"
-  curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
-    -H "Authorization: Bearer $token" --max-time 15 -d "$body"
+  local token="$1" url="$2" body="$3" idempotency_key="${4:-}"
+  if [[ -n "$idempotency_key" ]]; then
+    curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $token" -H "Idempotency-Key: $idempotency_key" \
+      --max-time 15 -d "$body"
+  else
+    curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $token" --max-time 15 -d "$body"
+  fi
 }
 
 assert_ok() {
@@ -673,12 +679,73 @@ ESTADO_VENTA_LIQ=$(echo "$LIQUIDACION"  | jq -r '.data.estadoVenta')
 [[ "$ESTADO_VENTA_LIQ" == "LIQUIDADA" ]] || fail "estadoVenta esperado LIQUIDADA, obtenido $ESTADO_VENTA_LIQ"
 ok "Liquidación → idComercio=$ID_COMERCIO  idWalletComercio=$ID_WALLET_COMERCIO  estadoVenta=$ESTADO_VENTA_LIQ"
 
-info "Doble liquidación debe retornar error"
+# COM01: repetir una liquidación confirmada recupera el recibo original.
+# Además de comparar la respuesta, comprobar en la BD efímera de CI que el
+# replay no creó otra aplicación, otro crédito ni alteró el saldo histórico.
+ID_LIQUIDACION=$(echo "$LIQUIDACION" | jq -r '.data.idLiquidacion')
+VALOR_NETO_LIQ=$(echo "$LIQUIDACION" | jq -r '.data.valorNeto')
+for ID_CI in "$ID_VENTA_QR" "$ID_WALLET_COMERCIO" "$ID_LIQUIDACION" "$ID_COMERCIO"; do
+  [[ "$ID_CI" =~ ^[1-9][0-9]*$ ]] || fail "Identificador inválido en recibo de liquidación CI"
+done
+[[ "$VALOR_NETO_LIQ" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+  || fail "Valor neto inválido en recibo de liquidación CI"
+
+liquidacion_snapshot_ci() {
+  "$SQLCMD" -S "$DB_HOST" -U "$DB_USER" -P "$SA_PASS" \
+    -d "$DB_NAME" -b -C -h -1 \
+    -Q "SET NOCOUNT ON;
+DECLARE @venta BIGINT=$ID_VENTA_QR, @wallet BIGINT=$ID_WALLET_COMERCIO,
+        @liquidacion BIGINT=$ID_LIQUIDACION, @comercio BIGINT=$ID_COMERCIO, @neto DECIMAL(18,2)=$VALOR_NETO_LIQ;
+IF (SELECT COUNT(*) FROM dbo.comercio_liquidaciones_venta WHERE id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.liquidacion_comercio_detalle WHERE id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.liquidaciones_comercio l JOIN dbo.liquidacion_comercio_detalle d ON d.id_liquidacion=l.id_liquidacion WHERE d.id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.ledger_transacciones t WHERE
+      (t.tipo_transaccion='LIQUIDACION_QR' AND t.referencia_tipo='ventas_qr' AND t.referencia_id=@venta)
+      OR (t.tipo_transaccion='LIBERACION_DISPONIBILIDAD_QR' AND t.referencia_tipo='comercio_ventas_qr_disponibilidad'
+          AND t.referencia_id IN (SELECT id_disponibilidad FROM dbo.comercio_ventas_qr_disponibilidad WHERE id_venta_qr=@venta)))<>1
+ OR (SELECT COUNT(*) FROM dbo.wallet_movimientos WHERE id_wallet=@wallet AND referencia_tipo='ventas_qr' AND referencia_id=@venta AND naturaleza='C' AND estado='APLICADO')<>1
+    THROW 51063, 'CI: una venta debe tener una sola liquidacion y un solo credito.', 1;
+DECLARE @ledger BIGINT, @saldoAntes DECIMAL(18,2), @saldoDespues DECIMAL(18,2), @saldoActual DECIMAL(18,2), @recibo NVARCHAR(MAX);
+SELECT @ledger=r.id_transaccion_ledger,@recibo=r.comprobante_json
+FROM dbo.comercio_liquidaciones_venta r
+JOIN dbo.liquidaciones_comercio l ON l.id_liquidacion=@liquidacion AND l.id_transaccion_ledger=r.id_transaccion_ledger
+JOIN dbo.liquidacion_comercio_detalle d ON d.id_liquidacion=l.id_liquidacion AND d.id_venta_qr=r.id_venta_qr
+JOIN dbo.ventas_qr v ON v.id_venta_qr=r.id_venta_qr AND v.id_transaccion_liquidacion=r.id_transaccion_ledger
+WHERE r.id_venta_qr=@venta AND r.id_wallet=@wallet AND l.id_wallet_comercio=@wallet
+  AND r.id_comercio=@comercio AND l.id_comercio=@comercio AND v.id_comercio=@comercio
+  AND l.estado='APLICADA' AND v.estado='LIQUIDADA' AND l.valor_neto=@neto AND d.valor_neto=@neto
+  AND JSON_VALUE(r.comprobante_json,'$.Liquidacion.IdLiquidacion')=CONVERT(NVARCHAR(30),@liquidacion)
+  AND TRY_CONVERT(BIGINT,JSON_VALUE(r.comprobante_json,'$.Liquidacion.IdTransaccionLedger'))=r.id_transaccion_ledger;
+SELECT @saldoAntes=saldo_antes,@saldoDespues=saldo_despues FROM dbo.wallet_movimientos
+WHERE id_wallet=@wallet AND id_transaccion_ledger=@ledger AND referencia_tipo='ventas_qr' AND referencia_id=@venta
+  AND naturaleza='C' AND estado='APLICADO' AND valor=@neto;
+SELECT @saldoActual=saldo_disponible FROM dbo.wallet_saldos WHERE id_wallet=@wallet;
+IF @ledger IS NULL OR @recibo IS NULL OR @saldoAntes IS NULL OR @saldoDespues IS NULL OR @saldoActual IS NULL
+ OR @saldoDespues<>@saldoAntes+@neto OR @saldoActual<>@saldoDespues
+ OR TRY_CONVERT(DECIMAL(18,2),JSON_VALUE(@recibo,'$.SaldoAntes')) IS NULL
+ OR TRY_CONVERT(DECIMAL(18,2),JSON_VALUE(@recibo,'$.SaldoAntes'))<>@saldoAntes
+ OR (SELECT COUNT(*) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger)<>2
+ OR COALESCE((SELECT SUM(valor) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger AND naturaleza='D'),0)<>@neto
+ OR COALESCE((SELECT SUM(valor) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger AND naturaleza='C'),0)<>@neto
+    THROW 51063, 'CI: el recibo, ledger y saldo historico deben coincidir.', 1;
+SELECT CONCAT(@ledger,'|',@saldoAntes,'|',@saldoDespues,'|',@saldoActual,'|',CONVERT(VARCHAR(64),HASHBYTES('SHA2_256',@recibo),2));" \
+    | tr -d ' \r\n'
+}
+
+LIQ_SNAPSHOT_ANTES=$(liquidacion_snapshot_ci) || fail "No se pudo verificar la liquidación original en CI"
+[[ "$LIQ_SNAPSHOT_ANTES" =~ ^[1-9][0-9]*\|[0-9]+\.[0-9]{2}\|[0-9]+\.[0-9]{2}\|[0-9]+\.[0-9]{2}\|[A-F0-9]{64}$ ]] \
+  || fail "Snapshot de liquidación CI incompleto"
+info "Repetir liquidación recupera el mismo recibo sin otro abono"
 DOBLE_LIQ=$(post_auth_json "$TOKEN_ADMIN" "$API_URL/api/comercios/liquidar-venta-qr" \
-  "{\"idVentaQr\": $ID_VENTA_QR, \"creadoPor\": $ID_USUARIO_A}") || true
-[[ "$(echo "$DOBLE_LIQ" | jq -r '.success' 2>/dev/null || echo false)" != "true" ]] \
-  || fail "La doble liquidación debió fallar"
-ok "Doble liquidación rechazada ✓"
+  "{\"idVentaQr\": $ID_VENTA_QR, \"creadoPor\": $ID_USUARIO_A}") \
+  || fail "Replay de liquidación no devolvió HTTP exitoso"
+assert_ok "$DOBLE_LIQ" "replay de liquidación QR"
+[[ "$(echo "$DOBLE_LIQ" | jq -Sc '.data')" == "$(echo "$LIQUIDACION" | jq -Sc '.data')" ]] \
+  || fail "Replay de liquidación no devolvió el recibo original exacto"
+LIQ_SNAPSHOT_DESPUES=$(liquidacion_snapshot_ci) || fail "No se pudo verificar el replay de liquidación en CI"
+[[ "$LIQ_SNAPSHOT_DESPUES" == "$LIQ_SNAPSHOT_ANTES" ]] \
+  || fail "Replay modificó el ledger, recibo o saldo de la liquidación original"
+ok "Replay de liquidación → recibo original, un ledger y un abono ✓"
 
 # ════════════════════════════════════════════════════
 # FASE 5 — Solicitud de retiro del comercio
@@ -2420,6 +2487,26 @@ TOKEN_CAJERO_AMBIGUO=$(echo "$LOGIN_CAJERO_AMBIGUO" | jq -r '.data.token')
 [[ -n "$TOKEN_CAJERO_AMBIGUO" && "$TOKEN_CAJERO_AMBIGUO" != "null" ]] || fail "Token vacío para ci_cajero_ambiguo"
 ok "4 logins de fixture Fase 70.4-C → OK"
 
+# Precondición legítima de CI: cada operador crea su propio PIN mediante la
+# API oficial, confirmando su contraseña sintética. No se insertan hashes ni
+# se omite la verificación de PIN para alcanzar los controles de caja/scope.
+crear_pin_operador_ci() {
+  local token="$1" clave_fixture="$2" operador="$3" respuesta
+  respuesta=$(post_auth_json "$token" "$API_URL/api/pin" \
+    "{\"claveActual\": \"$clave_fixture\", \"pin\": \"582061\", \"confirmacionPin\": \"582061\"}") \
+    || fail "FASE 70.4-C: crear PIN propio de $operador no respondió"
+  assert_ok "$respuesta" "crear PIN propio de $operador"
+  echo "$respuesta" | jq -e '.data.configurado == true and .data.bloqueado == false and .data.restablecido == false and .data.intentosRestantes == 5 and .data.longitudRequerida == 6 and .data.requiereActualizacion == false' > /dev/null \
+    || fail "FASE 70.4-C: PIN propio de $operador no quedó activo con 6 dígitos"
+}
+crear_pin_operador_ci "$TOKEN_CAJERO" "CI-Fixture-Cajero#2026" "ci_cajero_comercio"
+crear_pin_operador_ci "$TOKEN_ADMIN_SEDE" "CI-Fixture-AdminSede#2026" "ci_admin_sede_comercio"
+crear_pin_operador_ci "$TOKEN_CAJERO_AMBIGUO" "CI-Fixture-CajeroAmbiguo#2026" "ci_cajero_ambiguo"
+# ADMIN_COMERCIO supera autenticación JWT y PIN; el servicio debe denegar su
+# rol operativo. Así su 403 prueba la autorización y no un fallo previo.
+crear_pin_operador_ci "$TOKEN_ADMIN_COMERCIO" "CI-Fixture-AdminComercio#2026" "ci_admin_comercio"
+ok "PIN propios de operadores CI creados por API oficial → 6 dígitos, activos y 5 intentos ✓"
+
 # ── Caso 19: USUARIO_FINAL (carlos, sin ningún comercio_usuarios) → 403 ──
 info "POST /api/comercio/wallet-recargas con USUARIO_FINAL (carlos) → debe retornar 403"
 STATUS_C19=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
@@ -2439,9 +2526,12 @@ STATUS_C20=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
 ok "FASE 70.4-C caso 20: sin token → 401 ✓"
 
 # ── Caso 11: scope ambiguo (2 comercio_usuarios ACTIVOS) → 409 ──
+# Cada intento de recarga usa una clave nueva y válida para alcanzar el
+# control de dominio que prueba el caso; no se omite la guarda de idempotencia.
 info "POST /api/comercio/wallet-recargas con scope ambiguo (ci_cajero_ambiguo) → debe retornar 409"
 RESP_C11=$(post_auth_json_status "$TOKEN_CAJERO_AMBIGUO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C11=$(echo "$RESP_C11" | tail -1)
 BODY_C11=$(echo "$RESP_C11" | sed '$d')
 [[ "$STATUS_C11" == "409" ]] || fail "FASE 70.4-C caso 11: scope ambiguo esperado 409, obtenido $STATUS_C11 ($BODY_C11)"
@@ -2452,6 +2542,7 @@ info "POST /api/comercio/wallet-recargas con ADMIN_COMERCIO (ci_admin_comercio) 
 STATUS_C10=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
   -X POST "$API_URL/api/comercio/wallet-recargas" \
   -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN_ADMIN_COMERCIO" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
   -d "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
 [[ "$STATUS_C10" == "403" ]] || fail "FASE 70.4-C caso 10: ADMIN_COMERCIO esperado 403, obtenido $STATUS_C10"
 ok "FASE 70.4-C caso 10: ADMIN_COMERCIO (ci_admin_comercio) → 403 ✓"
@@ -2462,7 +2553,8 @@ ok "FASE 70.4-C caso 10: ADMIN_COMERCIO (ci_admin_comercio) → 403 ✓"
 # información de esa caja ajena en el mensaje. ──────────────────────────────
 info "POST /api/comercio/wallet-recargas sin caja abierta (ci_admin_sede_comercio) → debe retornar 409"
 RESP_C7=$(post_auth_json_status "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C7=$(echo "$RESP_C7" | tail -1)
 BODY_C7=$(echo "$RESP_C7" | sed '$d')
 [[ "$STATUS_C7" == "409" ]] || fail "FASE 70.4-C caso 7/12: sin caja esperado 409, obtenido $STATUS_C7 ($BODY_C7)"
@@ -2483,7 +2575,8 @@ ok "FASE 70.4-C caso 1: CAJERO abre caja → idCaja=$ID_CAJA_CAJERO estado=ABIER
 # ── Casos 2/3/4: recarga con caja ABIERTA propia → 200, vínculo completo ──
 info "POST /api/comercio/wallet-recargas (20.000, CAJERO → wallet de carlos)"
 RECARGA_1=$(post_auth_json "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 20000, \"pin\": \"582061\", \"observaciones\": \"Recarga CI Fase 70.4-C\"}") \
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 20000, \"pin\": \"582061\", \"observaciones\": \"Recarga CI Fase 70.4-C\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')") \
   || fail "FASE 70.4-C caso 2: recarga con caja abierta no respondió"
 assert_ok "$RECARGA_1" "recarga con caja abierta"
 ID_RECARGA_1=$(echo "$RECARGA_1" | jq -r '.data.idRecarga')
@@ -2530,7 +2623,8 @@ ok "FASE 70.4-C caso 5: iniciar cuadre → efectivoEsperado=70000 (50000 fondo +
 # ── Caso 8: recarga con caja EN_CUADRE → 409 ──
 info "POST /api/comercio/wallet-recargas con caja EN_CUADRE (ci_cajero_comercio) → debe retornar 409"
 RESP_C8=$(post_auth_json_status "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C8=$(echo "$RESP_C8" | tail -1)
 [[ "$STATUS_C8" == "409" ]] || fail "FASE 70.4-C caso 8: caja EN_CUADRE esperado 409, obtenido $STATUS_C8"
 ok "FASE 70.4-C caso 8: recarga con caja EN_CUADRE → 409 ✓"
@@ -2548,7 +2642,8 @@ ok "FASE 70.4-C: caja CAJERO cerrada sin diferencia → CERRADA ✓"
 # ── Caso 9: recarga con caja en estado terminal (CERRADA) → 409 ──
 info "POST /api/comercio/wallet-recargas con caja CERRADA (ci_cajero_comercio) → debe retornar 409"
 RESP_C9=$(post_auth_json_status "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C9=$(echo "$RESP_C9" | tail -1)
 [[ "$STATUS_C9" == "409" ]] || fail "FASE 70.4-C caso 9: caja terminal esperado 409, obtenido $STATUS_C9"
 ok "FASE 70.4-C caso 9: recarga con caja en estado terminal (CERRADA) → 409 ✓"
@@ -2574,6 +2669,7 @@ info "POST /api/comercio/wallet-recargas con usuario destino inexistente → deb
 STATUS_C13=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
   -X POST "$API_URL/api/comercio/wallet-recargas" \
   -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN_ADMIN_SEDE" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
   -d '{"idUsuarioWallet": 999999999, "valor": 10000, "pin": "582061"}')
 [[ "$STATUS_C13" == "404" ]] || fail "FASE 70.4-C caso 13: usuario destino inexistente esperado 404, obtenido $STATUS_C13"
 
@@ -2607,10 +2703,12 @@ limpiar_concurrencia_70_4_c() {
   rm -f /tmp/concurrente_a.json /tmp/concurrente_b.json
 }
 (post_auth_json "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 5000, \"pin\": \"582061\"}" > /tmp/concurrente_a.json 2>&1) &
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 5000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')" > /tmp/concurrente_a.json 2>&1) &
 PID_CONC_A=$!
 (post_auth_json "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 7000, \"pin\": \"582061\"}" > /tmp/concurrente_b.json 2>&1) &
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 7000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')" > /tmp/concurrente_b.json 2>&1) &
 PID_CONC_B=$!
 trap limpiar_concurrencia_70_4_c EXIT
 wait "$PID_CONC_A" || fail "FASE 70.4-C: recarga concurrente A falló"

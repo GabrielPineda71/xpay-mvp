@@ -15,6 +15,10 @@ namespace Xpay.Api.Common;
 // no se modifica en esta etapa).
 public static class IdempotencyStore
 {
+    // A committed monetary intent is never made reusable merely by age.
+    // SQL datetime2(3) cannot represent DateTime.MaxValue without overflow.
+    public static readonly DateTime ExpiracionFinanciera = new(9999, 12, 31, 23, 59, 59, 999, DateTimeKind.Utc);
+
     // 3 lecturas con backoff creciente — nunca un bucle sin límite. En
     // operación normal esta ruta no debería ejecutarse más que la primera
     // iteración (la fila COMPLETADA ya está confirmada por la transacción
@@ -39,7 +43,11 @@ public static class IdempotencyStore
             RequestHash     = requestHash,
             Estado          = "EN_PROCESO",
             FechaCreacion   = ahora,
-            FechaExpiracion = ahora.AddDays(7), // ver justificación en el documento de seguridad §16.10
+            FechaExpiracion = endpoint is IdempotencyEndpoints.WalletsTransferencia
+                or IdempotencyEndpoints.QrPagar or IdempotencyEndpoints.CarteraAvanceWallet
+                or IdempotencyEndpoints.LibranzaAnticipoDesembolso or IdempotencyEndpoints.BrebRetiroReal
+                or IdempotencyEndpoints.CarteraPagoCuotaWallet or IdempotencyEndpoints.CarteraCompraQrCupo
+                or IdempotencyEndpoints.WalletRecargaEfectivoComercio ? ExpiracionFinanciera : ahora.AddDays(7),
         };
     }
 

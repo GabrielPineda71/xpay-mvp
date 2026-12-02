@@ -49,7 +49,15 @@ const STORAGE_KEY = 'xpay_user';
 function loadUser(): AuthUser | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
+    const siguiente = raw ? (JSON.parse(raw) as AuthUser) : null;
+    const token = localStorage.getItem('xpay_token');
+    if (!siguiente || !Number.isSafeInteger(siguiente.idUsuario) || siguiente.idUsuario <= 0
+      || typeof siguiente.usuario !== 'string' || !siguiente.usuario.trim()
+      || siguiente.estado !== 'ACTIVO' || !Array.isArray(siguiente.roles)
+      || !siguiente.roles.every(r => typeof r === 'string')
+      || typeof siguiente.token !== 'string' || !siguiente.token.trim()
+      || token !== siguiente.token) return null;
+    return siguiente;
   } catch {
     return null;
   }
@@ -77,11 +85,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return limitada;
       });
     }
+    function handleStorage(event: StorageEvent) {
+      if (event.storageArea && event.storageArea !== localStorage) return;
+      if (event.key !== null && event.key !== STORAGE_KEY && event.key !== 'xpay_token') return;
+      // Otra pestaña puede cerrar sesión o cambiar de titular. No mantener
+      // formularios del usuario anterior con el token recién guardado.
+      // Los dos valores se escriben por separado: una pareja incompleta
+      // suspende esta vista, sin borrar datos que la otra pestaña actualiza.
+      try {
+        setUser(loadUser());
+      } catch { setUser(null); }
+    }
     window.addEventListener('xpay:unauthorized', handleUnauthorized);
     window.addEventListener('xpay:cuenta-limitada', handleCuentaLimitada);
+    window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener('xpay:unauthorized', handleUnauthorized);
       window.removeEventListener('xpay:cuenta-limitada', handleCuentaLimitada);
+      window.removeEventListener('storage', handleStorage);
     };
   }, []);
 

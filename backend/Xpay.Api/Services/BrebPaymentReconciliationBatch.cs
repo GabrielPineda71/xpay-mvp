@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Xpay.Api.Common;
-using Xpay.Api.Integrations.Passport;
 using Xpay.Api.Models;
 
 namespace Xpay.Api.Services;
@@ -11,23 +10,24 @@ namespace Xpay.Api.Services;
 // criterio de "extracción de función pura para testabilidad" ya aplicado a
 // HarnessOrchestrator.Prepare/CreateQrStaticEvidenceBuilder en este
 // repositorio. NO decide nada financiero por sí misma: cada retiro se
-// resuelve delegando a `aplicarEstado`, que en producción es
-// BrebPaymentService.ApplyPassportPaymentStatusAsync (la ÚNICA función que
-// aplica un estado Payment — no se duplica aquí ninguna lógica financiera).
-//
-// Recibe IPassportPaymentClient (interfaz real, ya inyectable/fakeable) en
-// vez de un delegate, porque ese cliente NUNCA se usa aquí para crear un
-// Payment — sólo para RetrievePaymentAsync — así un test puede además
-// verificar por construcción que ninguna otra operación del cliente fue
-// invocada.
+// resuelve consultando el servicio que ya valida la respuesta completa de
+// Passport antes de aplicar un estado. El lote no recibe un cliente HTTP ni
+// un callback con Id/Status/Error: esa reducción perdía monto, moneda,
+// cuenta y resolución, y omitía las validaciones de la consulta manual.
+// No se duplica aquí ninguna lógica financiera ni validación del protocolo.
+public interface IBrebPaymentStatusReconciler
+{
+    Task<PassportBrebRetiro> ConsultarEstadoAsync(
+        long idBrebRetiro, CancellationToken cancellationToken = default);
+}
+
 public static class BrebPaymentReconciliationBatch
 {
     public sealed record ItemResultado(long IdBrebRetiro, bool Exitoso, string? ErrorTipo);
 
     public static async Task<IReadOnlyList<ItemResultado>> ProcesarLoteAsync(
         IReadOnlyList<PassportBrebRetiro> candidatos,
-        IPassportPaymentClient paymentClient,
-        Func<long, string?, string?, PassportPaymentErrorResponse?, CancellationToken, Task> aplicarEstado,
+        IBrebPaymentStatusReconciler reconciliador,
         ILogger logger,
         CancellationToken cancellationToken)
     {
@@ -44,12 +44,7 @@ public static class BrebPaymentReconciliationBatch
             // reintentará automáticamente porque su Estado no cambió.
             try
             {
-                var response = await paymentClient
-                    .RetrievePaymentAsync(retiro.PassportPaymentId!, cancellationToken)
-                    .ConfigureAwait(false);
-
-                await aplicarEstado(
-                    retiro.IdBrebRetiro, response.Id, response.Status, response.Error, cancellationToken)
+                await reconciliador.ConsultarEstadoAsync(retiro.IdBrebRetiro, cancellationToken)
                     .ConfigureAwait(false);
 
                 resultados.Add(new ItemResultado(retiro.IdBrebRetiro, Exitoso: true, ErrorTipo: null));
@@ -65,7 +60,8 @@ public static class BrebPaymentReconciliationBatch
                 // cualquier otra excepción sólo registra su tipo, nunca su
                 // Message crudo (podría venir de una capa que no garantiza
                 // lo mismo). Nunca se libera saldo ni se cambia estado local
-                // aquí — "aplicarEstado" simplemente no se llamó.
+                // aquí. El servicio exige una respuesta validada antes de
+                // llegar a la función que aplica el estado financiero.
                 logger.LogWarning(
                     "BREB_RECONCILIACION_ITEM_ERROR: retiro={Retiro} paymentFingerprint={Fp} errorTipo={ErrorTipo}",
                     retiro.IdBrebRetiro, Fingerprint.Compute(retiro.PassportPaymentId), ex.GetType().Name);

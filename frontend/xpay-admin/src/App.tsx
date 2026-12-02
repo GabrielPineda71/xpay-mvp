@@ -24,6 +24,7 @@ import { CajaDetallePage } from './pages/comercio/CajaDetallePage.tsx';
 import { MiEmpresaPage } from './pages/MiEmpresaPage.tsx';
 import { BrebLlavesAdminPage } from './pages/BrebLlavesAdminPage.tsx';
 import { BrebRetirosAdminPage } from './pages/BrebRetirosAdminPage.tsx';
+import { AdminRecargasConciliacionPage } from './pages/AdminRecargasConciliacionPage.tsx';
 import { AdminVinculacionesNominaPage } from './pages/AdminVinculacionesNominaPage.tsx';
 import { AdminAutorizacionesAnticipoPage } from './pages/AdminAutorizacionesAnticipoPage.tsx';
 import { LibranzaConveniosAdminPage } from './pages/LibranzaConveniosAdminPage.tsx';
@@ -96,6 +97,7 @@ export default function App() {
                 <Route path="retiros/:idRetiro" element={<RetiroPage />} />
                 <Route path="admin/breb-llaves"   element={<BrebLlavesAdminPage />} />
                 <Route path="admin/breb-retiros"        element={<BrebRetirosAdminPage />} />
+                <Route path="admin/recargas-por-conciliar" element={<AdminRecargasConciliacionPage />} />
                 <Route path="admin/libranza-convenios" element={<LibranzaConveniosAdminPage />} />
                 <Route path="admin/nomina-vinculaciones" element={<AdminVinculacionesNominaPage />} />
                 <Route path="admin/nomina-autorizaciones" element={<AdminAutorizacionesAnticipoPage />} />

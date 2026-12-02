@@ -15,7 +15,7 @@ describe('Rechazo autoritativo CUENTA_LIMITADA', () => {
   });
   it.each([['ADMIN_XPAY'], ['COMERCIO']])('no cambia una sesión con vista de otro rol %s', roles => {
     const cuenta = { ...titular, roles: [roles] };
-    localStorage.setItem('xpay_user', JSON.stringify(cuenta)); render(<AuthProvider><Estado /></AuthProvider>);
+    localStorage.setItem('xpay_user', JSON.stringify(cuenta)); localStorage.setItem('xpay_token', cuenta.token); render(<AuthProvider><Estado /></AuthProvider>);
     act(() => { window.dispatchEvent(new Event('xpay:cuenta-limitada')); });
     expect(screen.getByText('VISTA HABITUAL')).toBeInTheDocument(); expect(JSON.parse(localStorage.getItem('xpay_user')!)).toEqual(cuenta);
   });

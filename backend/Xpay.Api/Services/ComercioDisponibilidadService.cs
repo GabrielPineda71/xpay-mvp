@@ -264,39 +264,49 @@ public class ComercioDisponibilidadService
     }
 
     public async Task<LiquidarAhoraResponse> LiquidarAhoraAsync(
-        long idDisponibilidad, long idComercio)
+        long idDisponibilidad, long idComercio, long? idUsuario = null)
     {
-        var disp = await _db.ComercioVentasQrDisponibilidad.FindAsync(idDisponibilidad)
-            ?? throw new KeyNotFoundException($"Disponibilidad {idDisponibilidad} no encontrada.");
+        return await EjecutarLiberacionAsync(idDisponibilidad, idUsuario, esAnticipada: true,
+            comercioSolicitante: idComercio);
+    }
 
-        if (disp.IdComercioExistente != idComercio)
-            throw new InvalidOperationException("No puede liquidar una venta de otro comercio.");
-
-        return await EjecutarLiberacionAsync(idDisponibilidad, idComercio, esAnticipada: true);
+    public async Task<LiquidarAhoraResponse?> ObtenerLiquidacionAsync(long idDisponibilidad, long? idComercio = null)
+    {
+        var ventaId = await _db.ComercioVentasQrDisponibilidad.AsNoTracking()
+            .Where(d => d.IdDisponibilidad == idDisponibilidad && (!idComercio.HasValue || d.IdComercioExistente == idComercio))
+            .Select(d => (long?)d.IdVentaQr).SingleOrDefaultAsync();
+        if (!ventaId.HasValue) return null;
+        return (await ComercioLiquidacionContinuidad.LeerAsync(_db, ventaId.Value, idComercio))?.Disponibilidad;
     }
 
     // ── Implementación central de liberación ─────────────────────────────────
 
     private async Task<LiquidarAhoraResponse> EjecutarLiberacionAsync(
-        long idDisponibilidad, long? actorId, bool esAnticipada, string? tipoOverride = null)
+        long idDisponibilidad, long? actorId, bool esAnticipada, string? tipoOverride = null, long? comercioSolicitante = null)
     {
         await using var tx = await _db.Database.BeginTransactionAsync();
         try
         {
-            var disp = await _db.ComercioVentasQrDisponibilidad
-                .FirstOrDefaultAsync(d => d.IdDisponibilidad == idDisponibilidad)
+            var ventaId = await _db.ComercioVentasQrDisponibilidad.AsNoTracking()
+                .Where(d => d.IdDisponibilidad == idDisponibilidad).Select(d => (long?)d.IdVentaQr).SingleOrDefaultAsync()
                 ?? throw new KeyNotFoundException($"Disponibilidad {idDisponibilidad} no encontrada.");
-
-            if (disp.Estado != "NO_DISPONIBLE")
-                throw new InvalidOperationException(
-                    $"La venta ya fue procesada (estado: {disp.Estado}). No se puede liquidar dos veces.");
-
-            var ventaQr = await _db.VentasQr.FirstOrDefaultAsync(v => v.IdVentaQr == disp.IdVentaQr)
-                ?? throw new InvalidOperationException("Venta QR no encontrada.");
-
-            if (ventaQr.Estado != "CONTINGENCIA")
-                throw new InvalidOperationException(
-                    $"La venta QR subyacente no está en CONTINGENCIA (estado: {ventaQr.Estado}).");
+            // Same sale → disponibilidad → wallet order in normal, early, automatic and legacy settlement.
+            var ventaQr = await ComercioLiquidacionContinuidad.BloquearVentaAsync(_db, ventaId);
+            var disp = await ComercioLiquidacionContinuidad.BloquearDisponibilidadAsync(_db, ventaId)
+                ?? throw new KeyNotFoundException($"Disponibilidad {idDisponibilidad} no encontrada.");
+            if (disp.IdDisponibilidad != idDisponibilidad || disp.IdComercioExistente != ventaQr.IdComercio
+                || (comercioSolicitante.HasValue && disp.IdComercioExistente != comercioSolicitante))
+                throw new InvalidOperationException("No puede liquidar una venta de otro comercio.");
+            var previo = await ComercioLiquidacionContinuidad.LeerAsync(_db, ventaId, comercioSolicitante);
+            if (previo is not null)
+            {
+                var original = previo.Disponibilidad ?? throw ComercioLiquidacionContinuidad.Incompleto();
+                await tx.CommitAsync();
+                return original;
+            }
+            if (disp.Estado != "NO_DISPONIBLE" || ventaQr.Estado != "CONTINGENCIA")
+                throw ComercioLiquidacionContinuidad.Incompleto();
+            await ComercioLiquidacionContinuidad.ExigirVentaSinAplicacionAsync(_db, ventaId, disp.IdDisponibilidad);
 
             var comercio = await _db.Comercios
                 .FirstOrDefaultAsync(c => c.IdComercio == disp.IdComercioExistente && c.Estado == "ACTIVO")
@@ -305,9 +315,9 @@ public class ComercioDisponibilidadService
             if (comercio.IdWalletComercio == null)
                 throw new InvalidOperationException("El comercio no tiene wallet asignada.");
 
-            var saldo = await _db.WalletSaldos
-                .FirstOrDefaultAsync(s => s.IdWallet == comercio.IdWalletComercio.Value)
-                ?? throw new InvalidOperationException("No existe registro de saldo del comercio.");
+            if (disp.IdWalletComercio != comercio.IdWalletComercio.Value)
+                throw new InvalidOperationException("La wallet de la disponibilidad requiere revisión.");
+            var saldo = await ComercioLiquidacionContinuidad.BloquearSaldoAsync(_db, comercio.IdWalletComercio.Value);
 
             var now = DateTime.UtcNow;
 
@@ -516,15 +526,7 @@ public class ComercioDisponibilidadService
                 throw new InvalidOperationException(
                     $"Ledger no balanceado: DR={sumDR:0.00} CR={sumCR:0.00}. Rollback.");
 
-            await tx.CommitAsync();
-
-            _logger.LogInformation(
-                "Liberación {Tipo}: disp={Disp} venta={Venta} bruto={Bruto} descConv={DC} ivaConv={IC} descAnt={DA} ivaAnt={IA} neto={Neto} saldoNuevo={Saldo}",
-                tipoLiberacion, idDisponibilidad, disp.IdVentaQr,
-                valBruto, valDescConvenio, valIvaConvenio,
-                valDescAnticipado, valIvaAnticipado, valNeto, saldoDespues);
-
-            return new LiquidarAhoraResponse(
+            var resultado = new LiquidarAhoraResponse(
                 disp.IdDisponibilidad,
                 disp.IdVentaQr,
                 valBruto,
@@ -533,7 +535,7 @@ public class ComercioDisponibilidadService
                 valDescAnticipado,
                 valIvaAnticipado,
                 valNeto,
-                calc.Tasa,
+                esAnticipada ? calc.Tasa : 0m,
                 Math.Max(0, (int)(disp.FechaDisponibleProgramada - now).TotalDays),
                 disp.Estado,
                 tipoLiberacion,
@@ -541,10 +543,23 @@ public class ComercioDisponibilidadService
                 ledgerTx.IdTransaccionLedger,
                 saldoDespues
             );
+
+            await ComercioLiquidacionContinuidad.CrearReciboAsync(_db, ventaQr, comercio.IdWalletComercio.Value,
+                actorId, ledgerTx.IdTransaccionLedger, saldoAntes, valBruto,
+                valDescConvenio + valDescAnticipado, ivaTotal, valNeto, now, resultado);
+            await tx.CommitAsync();
+            _logger.LogInformation(
+                "Liberación {Tipo}: disp={Disp} venta={Venta} bruto={Bruto} descConv={DC} ivaConv={IC} descAnt={DA} ivaAnt={IA} neto={Neto} saldoNuevo={Saldo}",
+                tipoLiberacion, idDisponibilidad, disp.IdVentaQr,
+                valBruto, valDescConvenio, valIvaConvenio,
+                valDescAnticipado, valIvaAnticipado, valNeto, saldoDespues);
+
+            return resultado;
         }
         catch
         {
-            await tx.RollbackAsync();
+            try { await tx.RollbackAsync(); }
+            finally { _db.ChangeTracker.Clear(); }
             throw;
         }
     }

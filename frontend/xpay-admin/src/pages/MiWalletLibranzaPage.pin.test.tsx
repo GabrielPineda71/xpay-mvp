@@ -26,6 +26,9 @@ beforeEach(() => {
   mockGet.mockReset();
   mockPost.mockReset();
   sessionStorage.clear();
+  localStorage.clear();
+  localStorage.setItem('xpay_user', JSON.stringify({ idUsuario: 31, idPersona: 41, token: 'token-sintetico-nomina' }));
+  localStorage.setItem('xpay_token', 'token-sintetico-nomina');
   mockGet.mockResolvedValue({ success: true, data: cupo });
 });
 
@@ -58,7 +61,8 @@ describe('MiWalletLibranzaPage — PIN transaccional', () => {
   });
 
   it('envía el PIN en el cuerpo del anticipo', async () => {
-    mockPost.mockResolvedValue({ success: true, data: { idAnticipo: 6, valorNetoDesembolsado: 100000, valorComision: 0, valorIva: 0 } });
+    mockPost.mockResolvedValue({ success: true, data: { idAnticipo: 6, valorSolicitado: 100000,
+      valorNetoDesembolsado: 100000, valorComision: 0, valorIva: 0, valorTotalACobrar: 100000 } });
     const user = await llenar('025801');
     await user.click(screen.getByRole('button', { name: 'Solicitar anticipo' }));
 

@@ -91,6 +91,9 @@ builder.Services.AddScoped<LibranzaRecaudoService>();
 builder.Services.AddScoped<LibranzaRecaudoAplicacionService>();
 builder.Services.AddScoped<WalletRecargaBrebService>();
 builder.Services.AddScoped<WalletRecargaBrebQrService>();
+builder.Services.AddScoped<WalletRecargaBrebInboxService>();
+builder.Services.AddScoped<WalletRecargaBrebReconciliationRunner>();
+builder.Services.AddHostedService<WalletRecargaBrebReconciliationService>();
 builder.Services.AddScoped<ComercioAliadoService>();
 builder.Services.AddScoped<ComercioDisponibilidadService>();
 builder.Services.AddScoped<ComercioScopeService>();
@@ -148,6 +151,9 @@ builder.Services.AddCarteraRiesgoRuntime();
 builder.Services.AddSingleton<
     Xpay.Api.Integrations.Passport.IPassportTokenProvider,
     Xpay.Api.Integrations.Passport.PassportTokenProvider>();
+builder.Services.AddSingleton<
+    Xpay.Api.Integrations.Passport.IPassportPaymentSearchClient,
+    Xpay.Api.Integrations.Passport.PassportPaymentSearchClient>();
 builder.Services.AddSingleton<
     Xpay.Api.Integrations.Passport.IPassportHttpClient,
     Xpay.Api.Integrations.Passport.PassportHttpClient>();

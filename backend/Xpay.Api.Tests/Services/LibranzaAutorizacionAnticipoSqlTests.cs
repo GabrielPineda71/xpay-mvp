@@ -248,8 +248,10 @@ public sealed class LibranzaAutorizacionAnticipoSqlTests
         await svc.CambiarAsync(s.Admin, Peticion(activa), false); var foto = await FotoAsync(db);
         var anticipo = new LibranzaAnticipoService(db, NullLogger<LibranzaAnticipoService>.Instance,
             new(new ConfigurationBuilder().Build(), Xpay.Api.Tests.Common.AmbienteXpayTests.Ambiente("QA")));
+        var autenticacion = await PruebaPinTransaccional.AutenticarAsync(db, c.Usuario, "648291");
+        Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => anticipo.SolicitarAnticipoAsync(c.Usuario,
-            new() { ValorSolicitado = 100_000m }, Guid.NewGuid()));
+            new() { ValorSolicitado = 100_000m }, Guid.NewGuid(), autenticacion.Prueba!));
         Assert.Equal(foto, await FotoAsync(db));
         Assert.False(await db.WalletIdempotencias.AnyAsync(i => i.IdUsuario == c.Usuario));
     }
@@ -267,8 +269,10 @@ public sealed class LibranzaAutorizacionAnticipoSqlTests
         var foto = await FotoAsync(db);
         var anticipo = new LibranzaAnticipoService(db, NullLogger<LibranzaAnticipoService>.Instance,
             new(new ConfigurationBuilder().Build(), Xpay.Api.Tests.Common.AmbienteXpayTests.Ambiente("QA")));
+        var autenticacion = await PruebaPinTransaccional.AutenticarAsync(db, c.Usuario, "648291");
+        Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => anticipo.SolicitarAnticipoAsync(c.Usuario,
-            new() { ValorSolicitado = valor, FechaSimulada = "2026-11-24" }, Guid.NewGuid()));
+            new() { ValorSolicitado = valor, FechaSimulada = "2026-11-24" }, Guid.NewGuid(), autenticacion.Prueba!));
         Assert.Contains(mensaje, ex.Message); Assert.Equal(foto, await FotoAsync(db));
     }
 

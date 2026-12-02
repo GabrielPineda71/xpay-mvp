@@ -1,7 +1,10 @@
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
+using Xpay.Api.Exceptions;
 using Xpay.Api.Integrations.Passport;
 using Xpay.Api.Models;
 
@@ -17,18 +20,10 @@ namespace Xpay.Api.Services;
 // de separación explícita ya aplicado entre ResolverMiLlaveAsync (real) y
 // SimularValidacionAsync (QA) en XPAY-371.
 //
-// Los métodos de este servicio NO están cubiertos por tests de integración
-// con base de datos real — NINGÚN servicio de este repositorio lo está
-// (confirmado en XPAY-371/372: no hay paquete EF InMemory/Sqlite
-// referenciado en Xpay.Api.Tests). Toda la lógica financiera que SÍ
-// requiere garantías fuertes vive en funciones PURAS ya testeadas
-// exhaustivamente (WalletReservationCalculator, BrebPaymentStateMachine,
-// BrebPaymentRequestBuilder) — este archivo es orquestación fina que las
-// invoca dentro de transacciones con lock, validada por inspección de
-// código y por analogía directa con el patrón ya maduro y en producción de
-// WalletOperacionService.TransferirWalletAsync/RecargarWalletManualAsync
-// (mismo WITH (UPDLOCK, ROWLOCK), misma verificación DR=CR).
-public class BrebPaymentService
+// BrebContinuidadSqlTests ejercita este servicio con SQL real desechable
+// y Passport ficticio: commits concurrentes, respuestas perdidas e
+// idempotencia durable de una intención del usuario.
+public class BrebPaymentService : IBrebPaymentStatusReconciler
 {
     private readonly XpayDbContext             _db;
     private readonly IPassportPaymentClient    _paymentClient;
@@ -63,8 +58,8 @@ public class BrebPaymentService
     // de validación (llave no resuelta, resolución vencida, saldo
     // insuficiente) ocurra ANTES de reservar nada.
     // ═══════════════════════════════════════════════════════════════════
-    public async Task<PassportBrebRetiro> SolicitarRetiroRealAsync(
-        long idPersona, long idUsuario, decimal monto, CancellationToken cancellationToken = default)
+    public async Task<IdempotentOperationResult<PassportBrebRetiro>> SolicitarRetiroRealAsync(
+        long idPersona, long idUsuario, decimal monto, Guid idempotencyKey, CancellationToken cancellationToken = default)
     {
         // XPAY-377 FASE 3 — punto de traza MÁS TEMPRANO posible dentro de
         // este método, ANTES de cualquier validación/DB. Gap diagnosticado
@@ -82,9 +77,27 @@ public class BrebPaymentService
 
         if (monto <= 0)
             throw new InvalidOperationException("El valor del retiro debe ser mayor a cero.");
+        if (decimal.Round(monto, 2) != monto)
+            throw new ArgumentException("El valor del retiro admite hasta dos decimales.");
+        if (idempotencyKey == Guid.Empty)
+            throw new ArgumentException("Idempotency-Key debe ser un identificador válido.");
 
-        // Piloto PROD — corte rápido de la pausa antes de cualquier lectura;
-        // los límites se vuelven a evaluar completos bajo lock más abajo.
+        var requestHash = IdempotencyHashHelper.ComputeRetiroBrebHash(idUsuario, monto);
+        var anterior = await _db.WalletIdempotencias.AsNoTracking().FirstOrDefaultAsync(
+            i => i.IdUsuario == idUsuario && i.Endpoint == IdempotencyEndpoints.BrebRetiroReal
+                && i.IdempotencyKey == idempotencyKey, cancellationToken);
+        if (anterior is not null)
+        {
+            if (!CryptographicOperations.FixedTimeEquals(anterior.RequestHash, requestHash))
+                throw new IdempotencyConflictException("La clave de idempotencia ya fue utilizada para una operación diferente.");
+            if (anterior.Estado != "COMPLETADA" || anterior.IdRecurso is null)
+                throw new IdempotencyUnavailableException("El retiro está en curso. Consulta su estado antes de intentar otra operación.");
+            return new(await ObtenerIntentoPropioAsync(idPersona, idUsuario, idempotencyKey, cancellationToken)
+                ?? throw new IdempotencyUnavailableException("No pudimos recuperar el retiro. Conserva la misma solicitud."), true);
+        }
+
+        // Una nueva reserva exige el interruptor abierto. El replay anterior
+        // solo recupera un recurso propio; no produce efectos financieros.
         _control.ExigirInterruptor();
 
         var wallet = await _db.Wallets.FirstOrDefaultAsync(
@@ -113,8 +126,28 @@ public class BrebPaymentService
                 "La resolución Passport de tu llave está vencida o ausente. Vuelve a resolverla (POST /api/breb/mi-llave/resolver) antes de solicitar el retiro.");
 
         await using var dbTx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        var rolledBack = false;
         try
         {
+            // La intención y su única reserva se confirman juntas. Un replay
+            // nunca vuelve a resolver la llave ni envía otro payment.
+            var idem = IdempotencyStore.NuevaReserva(idUsuario, IdempotencyEndpoints.BrebRetiroReal, idempotencyKey, requestHash);
+            // La referencia mínima a un retiro no caduca a los siete días:
+            // una intención antigua tampoco puede volver a reservar dinero.
+            idem.FechaExpiracion = new DateTime(9999, 12, 31, 23, 59, 59, DateTimeKind.Utc).AddMilliseconds(999);
+            _db.WalletIdempotencias.Add(idem);
+            try { await _db.SaveChangesAsync(cancellationToken); }
+            catch (Exception ex) when (SqlExceptionHelper.IsUniqueViolation(ex))
+            {
+                await dbTx.RollbackAsync(cancellationToken);
+                rolledBack = true;
+                _db.ChangeTracker.Clear();
+                _ = await IdempotencyStore.ResolverReplayAsync<RetiroReservado>(
+                    _db, idUsuario, IdempotencyEndpoints.BrebRetiroReal, idempotencyKey, requestHash);
+                return new(await ObtenerIntentoPropioAsync(idPersona, idUsuario, idempotencyKey, cancellationToken)
+                    ?? throw new IdempotencyUnavailableException("No pudimos recuperar el retiro. Conserva la misma solicitud."), true);
+            }
+
             // Piloto PROD — serializa los retiros reales del MISMO usuario
             // (aunque tuviera varias wallets) para que el acumulado diario se
             // lea y se supere bajo exclusión mutua. Siempre antes del UPDLOCK
@@ -122,6 +155,24 @@ public class BrebPaymentService
             var lockUsuario = await AppLockHelper.AdquirirAsync(_db, ClaveLockRetiroUsuario(idUsuario), cancellationToken);
             if (lockUsuario < 0)
                 throw new InvalidOperationException("Hay otro retiro en curso. Intenta de nuevo en unos segundos.");
+
+            // El proveedor permite un solo pago por resolution_id. Incluso
+            // con otro GUID, reutilizarla no es una segunda intención válida.
+            // Bloquear/refrescar la llave mantiene estable el snapshot hasta
+            // confirmar esta reserva y evita usar una resolución reemplazada.
+            llave = await _db.PassportBrebLlaves
+                .FromSqlInterpolated($"SELECT * FROM passport_breb_llaves WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {wallet.IdWallet} AND es_activa = 1 AND estado = 'VALIDADA'")
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? throw new InvalidOperationException("Debes registrar y verificar tu llave Bre-B antes de retirar.");
+            await _db.Entry(llave).ReloadAsync(cancellationToken);
+            nowUtc = DateTime.UtcNow;
+            if (!llave.EsActiva || llave.Estado != "VALIDADA" || !BrebKeyResolutionResponseMapper.WasResolvedByPassport(llave)
+                || string.IsNullOrWhiteSpace(llave.PassportResolutionId)
+                || llave.PassportResolutionExpiresAtUtc is null || llave.PassportResolutionExpiresAtUtc <= nowUtc)
+                throw new BrebPaymentRequestBuilder.ResolutionExpiradaException("Verifica nuevamente tu llave Bre-B antes de retirar.");
+            if (await _db.PassportBrebRetiros.AsNoTracking().AnyAsync(r => r.IdUsuario == idUsuario
+                && r.PassportResolutionId == llave.PassportResolutionId, cancellationToken))
+                throw new InvalidOperationException("Esta verificación de llave ya se utilizó. Verifica tu llave nuevamente para realizar otro retiro.");
 
             // Mismo patrón de lock pesimista ya probado en
             // WalletOperacionService.TransferirWalletAsync/
@@ -132,6 +183,7 @@ public class BrebPaymentService
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {wallet.IdWallet}")
                 .FirstOrDefaultAsync(cancellationToken)
                 ?? throw new InvalidOperationException("La wallet no tiene registro de saldo.");
+            await _db.Entry(saldo).ReloadAsync(cancellationToken);
 
             // Piloto PROD — tope por operación (1.000 UVB) y límite diario
             // interno XPAY, evaluados bajo los dos locks.
@@ -210,6 +262,10 @@ public class BrebPaymentService
             _db.PassportBrebRetiros.Add(retiro);
             await _db.SaveChangesAsync(cancellationToken);
 
+            ledgerTx.ReferenciaId = retiro.IdBrebRetiro;
+            IdempotencyStore.MarcarCompletada(idem, 200, retiro.IdBrebRetiro, ledgerTx.IdTransaccionLedger,
+                JsonSerializer.Serialize(new RetiroReservado(retiro.IdBrebRetiro)));
+            await _db.SaveChangesAsync(cancellationToken);
             await AssertBalanced(ledgerTx.IdTransaccionLedger, cancellationToken);
             await dbTx.CommitAsync(cancellationToken);
 
@@ -217,9 +273,45 @@ public class BrebPaymentService
                 "BREB_RETIRO_REAL_RESERVA_OK: wallet={Wallet} retiro={Retiro} ledger={Ledger}",
                 wallet.IdWallet, retiro.IdBrebRetiro, ledgerTx.IdTransaccionLedger);
 
+            return new(retiro, false);
+        }
+        catch { if (!rolledBack) await dbTx.RollbackAsync(cancellationToken); throw; }
+    }
+
+    private sealed record RetiroReservado(long IdBrebRetiro);
+
+    private async Task<PassportBrebRetiro> ObtenerRetiroPropioAsync(
+        long idPersona, long idUsuario, long idRetiro, CancellationToken ct) =>
+        await _db.PassportBrebRetiros.AsNoTracking().FirstOrDefaultAsync(r => r.IdBrebRetiro == idRetiro
+            && r.IdUsuario == idUsuario && r.TipoSujeto == "USUARIO"
+            && _db.Wallets.Any(w => w.IdWallet == r.IdWallet && w.IdPersona == idPersona && w.TipoWallet == "PERSONA"), ct)
+        ?? throw new KeyNotFoundException("Retiro no encontrado.");
+
+    // Recuperación local por intención, incluso si la respuesta original o
+    // su payment_id se perdieron. No ejecuta Passport ni modifica saldos.
+    public async Task<PassportBrebRetiro?> ObtenerIntentoPropioAsync(
+        long idPersona, long idUsuario, Guid idempotencyKey, CancellationToken ct = default)
+    {
+        if (idempotencyKey == Guid.Empty) return null;
+        var row = await _db.WalletIdempotencias.AsNoTracking()
+            .Where(i => i.IdUsuario == idUsuario && i.Endpoint == IdempotencyEndpoints.BrebRetiroReal
+                && i.IdempotencyKey == idempotencyKey).SingleOrDefaultAsync(ct);
+        if (row is null || row.Estado != "COMPLETADA") return null;
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize<RetiroReservado>(row.RespuestaDataJson ?? "null");
+            if (snapshot is null || snapshot.IdBrebRetiro <= 0 || snapshot.IdBrebRetiro != row.IdRecurso
+                || row.IdTransaccionLedger is null) throw new InvalidOperationException();
+            var retiro = await ObtenerRetiroPropioAsync(idPersona, idUsuario, snapshot.IdBrebRetiro, ct);
+            if (!CryptographicOperations.FixedTimeEquals(row.RequestHash, IdempotencyHashHelper.ComputeRetiroBrebHash(idUsuario, retiro.Valor))
+                || !await _db.LedgerTransacciones.AsNoTracking().AnyAsync(t => t.IdTransaccionLedger == row.IdTransaccionLedger
+                    && t.CreadoPor == idUsuario && t.TipoTransaccion == "BREB_RETIRO_REAL_RESERVA"
+                    && t.ReferenciaTipo == "passport_breb_retiros" && t.ReferenciaId == retiro.IdBrebRetiro
+                    && t.ValorTotal == retiro.Valor, ct)) throw new InvalidOperationException();
             return retiro;
         }
-        catch { await dbTx.RollbackAsync(cancellationToken); throw; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+        { throw new IdempotencyUnavailableException("No pudimos recuperar el retiro. Conserva la misma solicitud."); }
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -305,6 +397,7 @@ public class BrebPaymentService
         // Éxito de transporte — aplicar el estado devuelto vía la MISMA
         // función idempotente que usará el polling/webhook futuro
         // (FASE 11).
+        ValidarRespuesta(retiro, response);
         return await ApplyPassportPaymentStatusAsync(
             retiro.IdBrebRetiro, response.Id, response.Status, response.Error, cancellationToken);
     }
@@ -325,6 +418,7 @@ public class BrebPaymentService
             throw new InvalidOperationException("El retiro todavía no tiene un payment_id de Passport — no hay nada que consultar.");
 
         var response = await _paymentClient.RetrievePaymentAsync(retiro.PassportPaymentId, cancellationToken).ConfigureAwait(false);
+        ValidarRespuesta(retiro, response);
         return await ApplyPassportPaymentStatusAsync(
             retiro.IdBrebRetiro, response.Id, response.Status, response.Error, cancellationToken);
     }
@@ -365,6 +459,7 @@ public class BrebPaymentService
             throw new InvalidOperationException("Este retiro todavía no tiene un payment_id de Passport — no hay nada que consultar todavía.");
 
         var response = await _paymentClient.RetrievePaymentAsync(retiro.PassportPaymentId, cancellationToken).ConfigureAwait(false);
+        ValidarRespuesta(retiro, response);
         return await ApplyPassportPaymentStatusAsync(
             retiro.IdBrebRetiro, response.Id, response.Status, response.Error, cancellationToken);
     }
@@ -410,7 +505,17 @@ public class BrebPaymentService
                 .FromSqlInterpolated($"SELECT * FROM passport_breb_retiros WITH (UPDLOCK, ROWLOCK) WHERE id_breb_retiro = {idBrebRetiro}")
                 .FirstOrDefaultAsync(cancellationToken)
                 ?? throw new InvalidOperationException($"Retiro {idBrebRetiro} no encontrado.");
+            // SQL conserva el lock hasta COMMIT; EF puede haber cargado la
+            // misma entidad antes de esperar la respuesta HTTP. Refrescarla
+            // aquí evita decidir sobre el estado anterior a otro commit.
+            await _db.Entry(retiro).ReloadAsync(cancellationToken);
 
+            if (string.IsNullOrWhiteSpace(passportPaymentId)
+                || !string.IsNullOrWhiteSpace(retiro.PassportPaymentId)
+                    && !string.Equals(retiro.PassportPaymentId, passportPaymentId, StringComparison.Ordinal))
+                throw new InvalidOperationException("El pago recibido no corresponde al retiro; requiere revisión.");
+            if (retiro.Estado is not ("ENVIADO_PASSPORT" or "LIQUIDADO" or "RECHAZADO"))
+                throw new InvalidOperationException("El estado del retiro no permite aplicar una respuesta del proveedor.");
             if (!string.IsNullOrWhiteSpace(passportPaymentId) && string.IsNullOrWhiteSpace(retiro.PassportPaymentId))
                 retiro.PassportPaymentId = passportPaymentId;
 
@@ -506,6 +611,8 @@ public class BrebPaymentService
             .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
             .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("Saldo de wallet no encontrado.");
+        await _db.Entry(saldo).ReloadAsync(ct);
+        ExigirReservaConsistente(saldo, retiro);
 
         var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
         var cta110102 = await RequireCuenta(wallet.IdUnidadNegocio, "110102", "Banco Coopcentral XPAY", ct);
@@ -558,6 +665,8 @@ public class BrebPaymentService
             .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
             .FirstOrDefaultAsync(ct)
             ?? throw new InvalidOperationException("Saldo de wallet no encontrado.");
+        await _db.Entry(saldo).ReloadAsync(ct);
+        ExigirReservaConsistente(saldo, retiro);
 
         var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
         var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, "210101", "Obligación Wallet Usuarios", ct);
@@ -643,6 +752,8 @@ public class BrebPaymentService
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
                 .FirstOrDefaultAsync(ct)
                 ?? throw new InvalidOperationException("Saldo de wallet no encontrado.");
+            await _db.Entry(saldo).ReloadAsync(ct);
+            ExigirReservaConsistente(saldo, retiro);
 
             var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
             var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, "210101", "Obligación Wallet Usuarios", ct);
@@ -795,6 +906,23 @@ public class BrebPaymentService
             return retiro;
         }
         catch { await dbTx.RollbackAsync(cancellationToken); throw; }
+    }
+
+    private void ValidarRespuesta(PassportBrebRetiro retiro, PassportPaymentResponse response)
+    {
+        // Campos opcionales ausentes no inventan un rechazo. Una respuesta
+        // contradictoria nunca liquida ni libera la reserva de este retiro.
+        if (response.Amount?.Value is { } monto && monto != retiro.Valor
+            || response.Amount?.Currency is { } moneda && moneda != "COP"
+            || response.ResolutionId is { Length: > 0 } resolucion && resolucion != retiro.PassportResolutionId
+            || response.AccountId is { Length: > 0 } cuenta && cuenta != _config[PassportOptions.EnvOperationalAccountId])
+            throw new InvalidOperationException("La respuesta del pago requiere revisión; no se modificó la reserva.");
+    }
+
+    private static void ExigirReservaConsistente(WalletSaldo saldo, PassportBrebRetiro retiro)
+    {
+        if (retiro.Valor <= 0 || saldo.SaldoDisponible < 0 || saldo.SaldoRetenido < retiro.Valor)
+            throw new InvalidOperationException("La reserva del retiro requiere revisión; no se modificó el saldo.");
     }
 
     private async Task<LedgerCuenta> RequireCuenta(long idUnidadNegocio, string codigo, string nombreDescriptivo, CancellationToken ct) =>

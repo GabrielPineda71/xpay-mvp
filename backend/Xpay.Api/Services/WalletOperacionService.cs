@@ -40,6 +40,7 @@ public class WalletOperacionService
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {idWallet}")
                 .FirstOrDefaultAsync()
                 ?? throw new InvalidOperationException("La wallet no tiene registro de saldo.");
+            await _db.Entry(saldo).ReloadAsync();
 
             var banco = await _db.LedgerCuentas.FirstOrDefaultAsync(c => c.IdUnidadNegocio == wallet.IdUnidadNegocio && c.Codigo == "110202" && c.Estado == "ACTIVA")
                 ?? throw new InvalidOperationException("No existe la cuenta ledger Banco Liquidez Usuarios.");
@@ -180,7 +181,10 @@ public class WalletOperacionService
                 await transaction.RollbackAsync();
                 rolledBack = true;
                 _db.ChangeTracker.Clear(); // la entidad Added fallida no debe reenviarse en un SaveChangesAsync posterior
-                return await IdempotencyStore.ResolverReplayAsync<TransferenciaResultadoDto>(_db, creadoPor, endpoint, idempotencyKey, requestHash);
+                await IdempotencyStore.ResolverReplayAsync<TransferenciaResultadoDto>(_db, creadoPor, endpoint, idempotencyKey, requestHash);
+                var recuperado = await WalletIntentoReciboReader.ObtenerAsync(_db, creadoPor, "transferencia", idempotencyKey)
+                    as TransferenciaResultadoDto ?? throw new IdempotencyUnavailableException("No pudimos recuperar el comprobante de la transferencia.");
+                return new(recuperado, Replayed: true);
             }
 
             var walletOrigen = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == idWalletOrigen && w.Estado == "ACTIVA")
@@ -240,6 +244,11 @@ public class WalletOperacionService
                 throw new InvalidOperationException("La wallet origen no tiene registro de saldo.");
             if (saldoDestino == null)
                 throw new InvalidOperationException("La wallet destino no tiene registro de saldo.");
+
+            // The lock query can reuse an entity already tracked by EF. Read
+            // again while holding both locks before deriving either balance.
+            await _db.Entry(saldoOrigen).ReloadAsync();
+            await _db.Entry(saldoDestino).ReloadAsync();
 
             if (saldoOrigen.SaldoDisponible < request.Valor)
                 throw new InvalidOperationException("Saldo insuficiente en la wallet origen.");

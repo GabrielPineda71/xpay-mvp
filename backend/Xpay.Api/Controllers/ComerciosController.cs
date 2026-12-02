@@ -71,6 +71,21 @@ public class ComerciosController : ControllerBase
         catch { return StatusCode(500, new { success = false, message = "Error interno consultando el retiro." }); }
     }
 
+    [Authorize(Roles = "ADMIN_XPAY,SUPERUSUARIO")]
+    [HttpGet("ventas-qr/{idVentaQr:long}/liquidacion")]
+    public async Task<IActionResult> ObtenerLiquidacionVenta(long idVentaQr)
+    {
+        if (!TryGetUsuarioId(out _)) return Unauthorized(new { success = false, message = "Token inválido." });
+        try
+        {
+            var data = await _liquidacionService.ObtenerLiquidacionAsync(idVentaQr);
+            return data is null ? NotFound(new { success = false, message = "Aún no hay una liquidación confirmada." })
+                : Ok(new { success = true, data });
+        }
+        catch (ComercioLiquidacionNoDisponibleException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+        catch { return StatusCode(500, new { success = false, message = "No pudimos consultar la liquidación." }); }
+    }
+
     // Fase 71.2-E-B: sin consumidor frontend confirmado y sin evidencia de que
     // COMERCIO/OPERADOR_XPAY deban liquidar directamente una venta QR —
     // restringido de forma conservadora a administración. Ver documento de
@@ -80,6 +95,8 @@ public class ComerciosController : ControllerBase
     [HttpPost("liquidar-venta-qr")]
     public async Task<IActionResult> LiquidarVentaQr([FromBody] LiquidarVentaQrRequest request)
     {
+        if (!TryGetUsuarioId(out var actor)) return Unauthorized(new { success = false, message = "Token inválido." });
+        request.CreadoPor = actor;
         _audit.LogSensitiveAction(HttpContext, "QR_SETTLEMENT_ATTEMPT",
             new { idVentaQr = request.IdVentaQr });
         try
@@ -102,6 +119,7 @@ public class ComerciosController : ControllerBase
                 }
             });
         }
+        catch (ComercioLiquidacionNoDisponibleException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { success = false, message = ex.Message }); }
         catch { return StatusCode(500, new { success = false, message = "Error interno procesando la liquidación." }); }
     }

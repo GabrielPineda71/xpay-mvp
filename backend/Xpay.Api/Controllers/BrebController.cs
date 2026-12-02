@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Xpay.Api.Common;
 using Xpay.Api.DTOs;
+using Xpay.Api.Exceptions;
 using Xpay.Api.Services;
 
 namespace Xpay.Api.Controllers;
@@ -638,11 +639,20 @@ public class BrebController : ControllerBase
     {
         if (!TryGetIdPersona(out var idPersona) || !TryGetIdUsuario(out var idUsuario))
             return Unauthorized(new { success = false, message = "Token inválido." });
+        if (!Request.Headers.TryGetValue("Idempotency-Key", out var keys) || keys.Count != 1
+            || !Guid.TryParse(keys[0], out var idempotencyKey) || idempotencyKey == Guid.Empty)
+            return BadRequest(new { success = false, message = "Idempotency-Key debe ser un identificador válido." });
 
         _audit.LogSensitiveAction(HttpContext, "BREB_RETIRO_REAL_ATTEMPT", new { idUsuario, monto = request.Monto });
         try
         {
-            var retiro = await _brebPayment.SolicitarRetiroRealAsync(idPersona, idUsuario, request.Monto);
+            var resultado = await _brebPayment.SolicitarRetiroRealAsync(idPersona, idUsuario, request.Monto, idempotencyKey);
+            var retiro = resultado.Data;
+            if (resultado.Replayed)
+            {
+                Response.Headers["Idempotent-Replayed"] = "true";
+                return Ok(new { success = true, data = ToRetiroRealResponse(retiro) });
+            }
             try
             {
                 retiro = await _brebPayment.EnviarPaymentAsync(retiro.IdBrebRetiro);
@@ -664,6 +674,14 @@ public class BrebController : ControllerBase
                 new { idUsuario, idBrebRetiro = retiro.IdBrebRetiro, estado = retiro.Estado });
             return Ok(new { success = true, data = ToRetiroRealResponse(retiro) });
         }
+        catch (IdempotencyConflictException ex)
+        { return Conflict(new { success = false, message = ex.Message }); }
+        catch (IdempotencyUnavailableException ex)
+        { return StatusCode(503, new { success = false, message = ex.Message }); }
+        catch (ArgumentException ex)
+        { return BadRequest(new { success = false, message = ex.Message }); }
+        catch (BrebPaymentRequestBuilder.ResolutionExpiradaException ex)
+        { return BadRequest(new { success = false, codigo = "RESOLUCION_VENCIDA", message = ex.Message }); }
         catch (Xpay.Api.Exceptions.OperacionFinancieraBloqueadaException ex)
         {
             // Piloto PROD — pausa/configuración → 503; tope o límite diario XPAY → 400.
@@ -687,6 +705,26 @@ public class BrebController : ControllerBase
         }
         catch
         { return StatusCode(500, new { success = false, message = "Error interno creando el retiro real." }); }
+    }
+
+    // Recuperar una intención después de un corte solo lee estado local.
+    // No requiere repetir PIN ni contactar al banco y no depende de que la
+    // llave siga vigente. Clave y recurso siempre pertenecen al actor actual.
+    [HttpGet("api/breb/retiros/real/intentos/{idempotencyKey:guid}")]
+    [Authorize]
+    [Authorize(Policy = "KycAprobado")]
+    public async Task<IActionResult> GetIntentoRetiroReal(Guid idempotencyKey)
+    {
+        if (!TryGetIdPersona(out var idPersona) || !TryGetIdUsuario(out var idUsuario))
+            return Unauthorized(new { success = false, message = "Token inválido." });
+        try
+        {
+            var retiro = await _brebPayment.ObtenerIntentoPropioAsync(idPersona, idUsuario, idempotencyKey, HttpContext.RequestAborted);
+            return retiro is null ? NotFound(new { success = false, message = "Retiro no encontrado." })
+                : Ok(new { success = true, data = ToRetiroRealResponse(retiro) });
+        }
+        catch (IdempotencyUnavailableException ex)
+        { return StatusCode(503, new { success = false, message = ex.Message }); }
     }
 
     // ──────────────────────────────────────────────────────────────────────

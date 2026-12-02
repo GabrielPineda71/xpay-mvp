@@ -105,7 +105,7 @@ public class LibranzaClienteController : ControllerBase
     [Authorize(Policy = "KycAprobado")]
     [OperacionFinanciera]
     [RequiereContactosVerificados]
-    [RequierePinTransaccional]
+    [RequierePinTransaccional(conPrueba: true)]
     [HttpPost("anticipos")]
     public async Task<IActionResult> SolicitarAnticipo([FromBody] SolicitarAnticipoRequest req)
     {
@@ -126,11 +126,20 @@ public class LibranzaClienteController : ControllerBase
 
         try
         {
-            var result = await _svc.SolicitarAnticipoAsync(idUsuario, req, idempotencyKey);
+            var prueba = PruebaPinTransaccional.Obtener(HttpContext);
+            if (prueba is null) return StatusCode(428, new { success = false, codigo = "PIN_REQUERIDO", message = RequierePinTransaccionalAttribute.MensajeRequerido });
+            var result = await _svc.SolicitarAnticipoAsync(idUsuario, req, idempotencyKey, prueba);
             if (result.Replayed)
                 Response.Headers["Idempotent-Replayed"] = "true";
             return Ok(new { success = true, data = result.Data });
         }
+        catch (PruebaPinTransaccionalException ex)
+        {
+            var bloqueado = ex.Resultado == ResultadoPin.Bloqueado;
+            return StatusCode(bloqueado ? 423 : 400, new { success = false, codigo = bloqueado ? "PIN_BLOQUEADO" : "PIN_CAMBIADO",
+                message = bloqueado ? RequierePinTransaccionalAttribute.MensajeBloqueado : RequierePinTransaccionalAttribute.MensajeCambiado });
+        }
+        catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
         catch (IdempotencyConflictException ex)
         {
             return Conflict(new { message = ex.Message });
@@ -165,6 +174,19 @@ public class LibranzaClienteController : ControllerBase
     }
 
     // ── GET /api/libranza/cliente/anticipos ───────────────────────────────
+
+    [Authorize(Policy = "KycAprobado")]
+    [HttpGet("anticipos/intentos/{key:guid}")]
+    public async Task<IActionResult> ObtenerIntentoAnticipo(Guid key)
+    {
+        if (!TryGetIdUsuario(out var usuario)) return Unauthorized(new { success = false, message = "Token inválido." });
+        try
+        {
+            var data = await _svc.ObtenerIntentoPropioAsync(usuario, key);
+            return data is null ? NotFound(new { success = false, message = "Anticipo no encontrado." }) : Ok(new { success = true, data });
+        }
+        catch (IdempotencyUnavailableException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+    }
 
     [Authorize(Policy = "KycAprobado")]
     [HttpGet("anticipos")]
