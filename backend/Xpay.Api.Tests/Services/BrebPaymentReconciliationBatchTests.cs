@@ -6,154 +6,105 @@ using Xunit;
 
 namespace Xpay.Api.Tests.Services;
 
-// XPAY-381 FASE 5 — tests offline/puros de BrebPaymentReconciliationBatch.
-// CERO DbContext real, CERO red — mismo criterio que
-// BrebPaymentStateMachineTests/WalletReservationCalculatorTests: ningún
-// test de este repositorio usa una base de datos real.
-//
-// Requisitos #1-6 (PROCESSING/PENDING retenido, SETTLED/REJECTED finalizan
-// exactamente una vez, idempotencia ante repetición) ya están cubiertos por
-// BrebPaymentStateMachineTests (Decide/Classify, sin cambios en XPAY-381) —
-// esta clase prueba la capa de ORQUESTACIÓN del reconciliador (qué se llama,
-// con qué argumentos, y el aislamiento de errores), no la decisión
-// financiera en sí, que sigue viviendo exclusivamente en
-// BrebPaymentStateMachine/ApplyPassportPaymentStatusAsync.
+// Tests de orquestación sin DB/red. Las comprobaciones financieras de la
+// respuesta completa se ejercitan por Batch → BrebPaymentService con SQL
+// efímero en BrebReconciliacionContinuidadSqlTests.
 public class BrebPaymentReconciliationBatchTests
 {
     private static PassportBrebRetiro Retiro(long id, string paymentId) => new()
-    {
-        IdBrebRetiro = id,
-        Estado = "ENVIADO_PASSPORT",
-        PassportPaymentId = paymentId,
-    };
+    { IdBrebRetiro = id, Estado = "ENVIADO_PASSPORT", PassportPaymentId = paymentId };
 
-    private static PassportPaymentResponse Respuesta(string id, string status) => new()
+    private sealed class ConsultaRecorder : IBrebPaymentStatusReconciler
     {
-        Id = id,
-        Status = status,
-    };
-
-    // Recorder de invocaciones a "aplicarEstado" — sustituye a
-    // BrebPaymentService.ApplyPassportPaymentStatusAsync en el test; no
-    // toca DB, sólo registra con qué argumentos fue llamado.
-    private sealed class AplicarEstadoRecorder
-    {
-        public readonly List<(long IdBrebRetiro, string? PaymentId, string? Status)> Llamadas = new();
-
-        public Task Aplicar(long idBrebRetiro, string? paymentId, string? status,
-            PassportPaymentErrorResponse? error, CancellationToken ct)
+        internal readonly List<(long Id, CancellationToken Token)> Llamadas = new();
+        internal readonly Dictionary<long, Exception> Excepciones = new();
+        internal string Estado = "SETTLED";
+        public Task<PassportBrebRetiro> ConsultarEstadoAsync(long id, CancellationToken ct = default)
         {
-            Llamadas.Add((idBrebRetiro, paymentId, status));
-            return Task.CompletedTask;
+            Llamadas.Add((id, ct));
+            if (Excepciones.TryGetValue(id, out var error)) throw error;
+            return Task.FromResult(new PassportBrebRetiro { IdBrebRetiro = id, Estado = Estado });
         }
     }
 
     [Fact]
-    public async Task ProcesarLoteAsync_Settled_AplicaEstadoConStatusRecibido()
+    public async Task ProcesarLoteAsync_Settled_ConsultaLaRutaValidadaPorId()
     {
-        var client = new FakePassportPaymentClient(
-            respuestas: new() { ["pay-1"] = Respuesta("pay-1", "SETTLED") });
-        var recorder = new AplicarEstadoRecorder();
-
-        var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            new[] { Retiro(1, "pay-1") }, client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
-        Assert.True(resultados.Single().Exitoso);
-        Assert.Equal(("pay-1", "SETTLED"), (recorder.Llamadas.Single().PaymentId, recorder.Llamadas.Single().Status));
+        var consulta = new ConsultaRecorder();
+        var resultado = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
+            new[] { Retiro(1, "pay-1") }, consulta, NullLogger.Instance, CancellationToken.None);
+        Assert.True(resultado.Single().Exitoso);
+        Assert.Equal(1, consulta.Llamadas.Single().Id);
     }
 
-    [Fact]
-    public async Task ProcesarLoteAsync_ProcessingYPending_AplicaEstadoSinCambiarSemantica()
+    [Theory]
+    [InlineData("PROCESSING")]
+    [InlineData("PENDING")]
+    public async Task ProcesarLoteAsync_Transitorio_NoInterpretaLaRespuestaDelServicio(string estado)
     {
-        var client = new FakePassportPaymentClient(respuestas: new()
-        {
-            ["pay-1"] = Respuesta("pay-1", "PROCESSING"),
-            ["pay-2"] = Respuesta("pay-2", "PENDING"),
-        });
-        var recorder = new AplicarEstadoRecorder();
-
+        var consulta = new ConsultaRecorder { Estado = estado };
+        var candidatos = new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") };
         var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") },
-            client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
+            candidatos, consulta, NullLogger.Instance, CancellationToken.None);
         Assert.All(resultados, r => Assert.True(r.Exitoso));
-        Assert.Contains(recorder.Llamadas, l => l is (1, "pay-1", "PROCESSING"));
-        Assert.Contains(recorder.Llamadas, l => l is (2, "pay-2", "PENDING"));
+        Assert.Equal(new long[] { 1, 2 }, consulta.Llamadas.Select(l => l.Id));
+        Assert.All(candidatos, r => Assert.Equal("ENVIADO_PASSPORT", r.Estado));
     }
 
-    // FASE 5 test #7 — una excepción de Passport (Retrieve) para un retiro
-    // no debe llamar "aplicarEstado" para ESE retiro: nunca se toca Wallet
-    // ante duda.
     [Fact]
-    public async Task ProcesarLoteAsync_ExcepcionEnRetrieve_NuncaLlamaAplicarEstado()
+    public async Task ProcesarLoteAsync_RespuestaRechazadaPorServicio_RegistraErrorSinReintentar()
     {
-        var client = new FakePassportPaymentClient(
-            excepciones: new() { ["pay-1"] = new PassportTransportException("timeout simulado") });
-        var recorder = new AplicarEstadoRecorder();
-
+        var consulta = new ConsultaRecorder();
+        consulta.Excepciones[1] = new InvalidOperationException("Respuesta contradictoria sintética");
         var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            new[] { Retiro(1, "pay-1") }, client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
-        Assert.False(resultados.Single().Exitoso);
-        Assert.Empty(recorder.Llamadas);
+            new[] { Retiro(1, "pay-1") }, consulta, NullLogger.Instance, CancellationToken.None);
+        var resultado = Assert.Single(resultados);
+        Assert.False(resultado.Exitoso);
+        Assert.Equal(nameof(InvalidOperationException), resultado.ErrorTipo);
+        Assert.Single(consulta.Llamadas);
     }
 
-    // FASE 5 test #8 — un retiro con error no bloquea a los demás del mismo
-    // lote.
     [Fact]
     public async Task ProcesarLoteAsync_UnRetiroFalla_LosDemasSeProcesanIgual()
     {
-        var client = new FakePassportPaymentClient(
-            respuestas: new() { ["pay-2"] = Respuesta("pay-2", "SETTLED") },
-            excepciones: new() { ["pay-1"] = new PassportTransportException("fallo simulado retiro 1") });
-        var recorder = new AplicarEstadoRecorder();
-
+        var consulta = new ConsultaRecorder();
+        consulta.Excepciones[1] = new PassportTransportException("timeout simulado");
         var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") },
-            client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
+            new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") }, consulta, NullLogger.Instance, CancellationToken.None);
         Assert.Equal(2, resultados.Count);
         Assert.False(resultados.Single(r => r.IdBrebRetiro == 1).Exitoso);
         Assert.True(resultados.Single(r => r.IdBrebRetiro == 2).Exitoso);
-        Assert.Single(recorder.Llamadas); // solo el retiro 2 llegó a aplicarEstado
-        Assert.Equal(2, recorder.Llamadas.Single().IdBrebRetiro);
-    }
-
-    // FASE 5 test #12 — el reconciliador NUNCA crea un Payment nuevo:
-    // FakePassportPaymentClient.CreateBrebPaymentAsync lanza si se invoca;
-    // si el lote entero corre sin que eso ocurra, queda probado.
-    [Fact]
-    public async Task ProcesarLoteAsync_NuncaInvocaCreateBrebPaymentAsync()
-    {
-        var client = new FakePassportPaymentClient(respuestas: new()
-        {
-            ["pay-1"] = Respuesta("pay-1", "SETTLED"),
-            ["pay-2"] = Respuesta("pay-2", "REJECTED"),
-        });
-        var recorder = new AplicarEstadoRecorder();
-
-        // Si ProcesarLoteAsync llamara CreateBrebPaymentAsync en cualquier
-        // punto, el fake lanzaría NotImplementedException y este test
-        // fallaría — no hace falta un contador explícito.
-        var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") },
-            client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
-        Assert.All(resultados, r => Assert.True(r.Exitoso));
-        Assert.Equal(new[] { "pay-1", "pay-2" }, client.PaymentIdsConsultados);
+        Assert.Equal(new long[] { 1, 2 }, consulta.Llamadas.Select(l => l.Id));
     }
 
     [Fact]
-    public async Task ProcesarLoteAsync_LoteVacio_NoLlamaNiClienteNiAplicarEstado()
+    public async Task ProcesarLoteAsync_PasaElTokenDeCancelacionALaConsulta()
     {
-        var client = new FakePassportPaymentClient();
-        var recorder = new AplicarEstadoRecorder();
+        using var source = new CancellationTokenSource();
+        var consulta = new ConsultaRecorder();
+        await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
+            new[] { Retiro(1, "pay-1") }, consulta, NullLogger.Instance, source.Token);
+        Assert.Equal(source.Token, consulta.Llamadas.Single().Token);
+    }
 
+    [Fact]
+    public async Task ProcesarLoteAsync_CancelacionDelHost_InterrumpeSinConsultarOtroRetiro()
+    {
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        var consulta = new ConsultaRecorder();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => BrebPaymentReconciliationBatch.ProcesarLoteAsync(
+            new[] { Retiro(1, "pay-1"), Retiro(2, "pay-2") }, consulta, NullLogger.Instance, source.Token));
+        Assert.Empty(consulta.Llamadas);
+    }
+
+    [Fact]
+    public async Task ProcesarLoteAsync_LoteVacio_NoConsulta()
+    {
+        var consulta = new ConsultaRecorder();
         var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
-            Array.Empty<PassportBrebRetiro>(), client, recorder.Aplicar, NullLogger.Instance, CancellationToken.None);
-
+            Array.Empty<PassportBrebRetiro>(), consulta, NullLogger.Instance, CancellationToken.None);
         Assert.Empty(resultados);
-        Assert.Empty(client.PaymentIdsConsultados);
-        Assert.Empty(recorder.Llamadas);
+        Assert.Empty(consulta.Llamadas);
     }
 }

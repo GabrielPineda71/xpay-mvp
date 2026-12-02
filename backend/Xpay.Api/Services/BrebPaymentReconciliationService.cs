@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
-using Xpay.Api.Integrations.Passport;
 using Xpay.Api.Models;
 
 namespace Xpay.Api.Services;
@@ -19,11 +18,11 @@ namespace Xpay.Api.Services;
 // deliberadamente NO se inventa un patrón nuevo. Toda la lógica financiera
 // se delega: BrebPaymentReconciliationSelector.EsCandidato (selección) y
 // BrebPaymentReconciliationBatch.ProcesarLoteAsync (orquestación por
-// retiro), que a su vez llama únicamente
-// IPassportPaymentClient.RetrievePaymentAsync (nunca CreateBrebPaymentAsync
-// — este servicio JAMÁS crea un Payment) y
-// BrebPaymentService.ApplyPassportPaymentStatusAsync (la única función que
-// aplica un estado — ya idempotente por diseño desde XPAY-373: relee el
+// retiro), que usa BrebPaymentService.ConsultarEstadoAsync: la MISMA ruta
+// validada de la consulta manual. Conserva la respuesta completa para
+// comprobar monto, moneda, cuenta y resolución antes de aplicar el estado.
+// Nunca crea un Payment. La aplicación del estado sigue siendo idempotente:
+// relee el
 // retiro dentro de una transacción y no-opea si ya está en un estado local
 // terminal, seguro ante llamadas concurrentes del botón manual "Consultar
 // estado" o de un futuro webhook).
@@ -100,7 +99,6 @@ public class BrebPaymentReconciliationService(
     {
         using var scope    = scopeFactory.CreateScope();
         var db             = scope.ServiceProvider.GetRequiredService<XpayDbContext>();
-        var paymentClient  = scope.ServiceProvider.GetRequiredService<IPassportPaymentClient>();
         var brebPayment    = scope.ServiceProvider.GetRequiredService<BrebPaymentService>();
 
         // Filtro EF grueso (misma condición de estado, sobre la columna
@@ -135,9 +133,7 @@ public class BrebPaymentReconciliationService(
 
         var resultados = await BrebPaymentReconciliationBatch.ProcesarLoteAsync(
             candidatos,
-            paymentClient,
-            (idBrebRetiro, paymentId, status, error, ct) =>
-                brebPayment.ApplyPassportPaymentStatusAsync(idBrebRetiro, paymentId, status, error, ct),
+            brebPayment,
             logger,
             stoppingToken);
 

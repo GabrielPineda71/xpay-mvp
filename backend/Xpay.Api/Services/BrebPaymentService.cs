@@ -23,7 +23,7 @@ namespace Xpay.Api.Services;
 // BrebContinuidadSqlTests ejercita este servicio con SQL real desechable
 // y Passport ficticio: commits concurrentes, respuestas perdidas e
 // idempotencia durable de una intención del usuario.
-public class BrebPaymentService
+public class BrebPaymentService : IBrebPaymentStatusReconciler
 {
     private readonly XpayDbContext             _db;
     private readonly IPassportPaymentClient    _paymentClient;
