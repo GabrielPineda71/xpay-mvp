@@ -54,9 +54,15 @@ post_auth_json() {
 # de una respuesta de error (4xx), que curl -f descarta. Devuelve
 # "<http_code>\n<body>" en una sola cadena, separados por salto de línea.
 post_auth_json_status() {
-  local token="$1" url="$2" body="$3"
-  curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
-    -H "Authorization: Bearer $token" --max-time 15 -d "$body"
+  local token="$1" url="$2" body="$3" idempotency_key="${4:-}"
+  if [[ -n "$idempotency_key" ]]; then
+    curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $token" -H "Idempotency-Key: $idempotency_key" \
+      --max-time 15 -d "$body"
+  else
+    curl -s -w '\n%{http_code}' -X POST "$url" -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $token" --max-time 15 -d "$body"
+  fi
 }
 
 assert_ok() {
@@ -2500,9 +2506,12 @@ STATUS_C20=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
 ok "FASE 70.4-C caso 20: sin token → 401 ✓"
 
 # ── Caso 11: scope ambiguo (2 comercio_usuarios ACTIVOS) → 409 ──
+# Cada intento de recarga usa una clave nueva y válida para alcanzar el
+# control de dominio que prueba el caso; no se omite la guarda de idempotencia.
 info "POST /api/comercio/wallet-recargas con scope ambiguo (ci_cajero_ambiguo) → debe retornar 409"
 RESP_C11=$(post_auth_json_status "$TOKEN_CAJERO_AMBIGUO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C11=$(echo "$RESP_C11" | tail -1)
 BODY_C11=$(echo "$RESP_C11" | sed '$d')
 [[ "$STATUS_C11" == "409" ]] || fail "FASE 70.4-C caso 11: scope ambiguo esperado 409, obtenido $STATUS_C11 ($BODY_C11)"
@@ -2523,7 +2532,8 @@ ok "FASE 70.4-C caso 10: ADMIN_COMERCIO (ci_admin_comercio) → 403 ✓"
 # información de esa caja ajena en el mensaje. ──────────────────────────────
 info "POST /api/comercio/wallet-recargas sin caja abierta (ci_admin_sede_comercio) → debe retornar 409"
 RESP_C7=$(post_auth_json_status "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C7=$(echo "$RESP_C7" | tail -1)
 BODY_C7=$(echo "$RESP_C7" | sed '$d')
 [[ "$STATUS_C7" == "409" ]] || fail "FASE 70.4-C caso 7/12: sin caja esperado 409, obtenido $STATUS_C7 ($BODY_C7)"
@@ -2544,7 +2554,8 @@ ok "FASE 70.4-C caso 1: CAJERO abre caja → idCaja=$ID_CAJA_CAJERO estado=ABIER
 # ── Casos 2/3/4: recarga con caja ABIERTA propia → 200, vínculo completo ──
 info "POST /api/comercio/wallet-recargas (20.000, CAJERO → wallet de carlos)"
 RECARGA_1=$(post_auth_json "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 20000, \"pin\": \"582061\", \"observaciones\": \"Recarga CI Fase 70.4-C\"}") \
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 20000, \"pin\": \"582061\", \"observaciones\": \"Recarga CI Fase 70.4-C\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')") \
   || fail "FASE 70.4-C caso 2: recarga con caja abierta no respondió"
 assert_ok "$RECARGA_1" "recarga con caja abierta"
 ID_RECARGA_1=$(echo "$RECARGA_1" | jq -r '.data.idRecarga')
@@ -2591,7 +2602,8 @@ ok "FASE 70.4-C caso 5: iniciar cuadre → efectivoEsperado=70000 (50000 fondo +
 # ── Caso 8: recarga con caja EN_CUADRE → 409 ──
 info "POST /api/comercio/wallet-recargas con caja EN_CUADRE (ci_cajero_comercio) → debe retornar 409"
 RESP_C8=$(post_auth_json_status "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C8=$(echo "$RESP_C8" | tail -1)
 [[ "$STATUS_C8" == "409" ]] || fail "FASE 70.4-C caso 8: caja EN_CUADRE esperado 409, obtenido $STATUS_C8"
 ok "FASE 70.4-C caso 8: recarga con caja EN_CUADRE → 409 ✓"
@@ -2609,7 +2621,8 @@ ok "FASE 70.4-C: caja CAJERO cerrada sin diferencia → CERRADA ✓"
 # ── Caso 9: recarga con caja en estado terminal (CERRADA) → 409 ──
 info "POST /api/comercio/wallet-recargas con caja CERRADA (ci_cajero_comercio) → debe retornar 409"
 RESP_C9=$(post_auth_json_status "$TOKEN_CAJERO" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}")
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C9=$(echo "$RESP_C9" | tail -1)
 [[ "$STATUS_C9" == "409" ]] || fail "FASE 70.4-C caso 9: caja terminal esperado 409, obtenido $STATUS_C9"
 ok "FASE 70.4-C caso 9: recarga con caja en estado terminal (CERRADA) → 409 ✓"
@@ -2635,6 +2648,7 @@ info "POST /api/comercio/wallet-recargas con usuario destino inexistente → deb
 STATUS_C13=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
   -X POST "$API_URL/api/comercio/wallet-recargas" \
   -H "Content-Type: application/json" -H "Authorization: Bearer $TOKEN_ADMIN_SEDE" \
+  -H "Idempotency-Key: $(python3 -c 'import uuid; print(uuid.uuid4())')" \
   -d '{"idUsuarioWallet": 999999999, "valor": 10000, "pin": "582061"}')
 [[ "$STATUS_C13" == "404" ]] || fail "FASE 70.4-C caso 13: usuario destino inexistente esperado 404, obtenido $STATUS_C13"
 
@@ -2668,10 +2682,12 @@ limpiar_concurrencia_70_4_c() {
   rm -f /tmp/concurrente_a.json /tmp/concurrente_b.json
 }
 (post_auth_json "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 5000, \"pin\": \"582061\"}" > /tmp/concurrente_a.json 2>&1) &
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 5000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')" > /tmp/concurrente_a.json 2>&1) &
 PID_CONC_A=$!
 (post_auth_json "$TOKEN_ADMIN_SEDE" "$API_URL/api/comercio/wallet-recargas" \
-  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 7000, \"pin\": \"582061\"}" > /tmp/concurrente_b.json 2>&1) &
+  "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 7000, \"pin\": \"582061\"}" \
+  "$(python3 -c 'import uuid; print(uuid.uuid4())')" > /tmp/concurrente_b.json 2>&1) &
 PID_CONC_B=$!
 trap limpiar_concurrencia_70_4_c EXIT
 wait "$PID_CONC_A" || fail "FASE 70.4-C: recarga concurrente A falló"
