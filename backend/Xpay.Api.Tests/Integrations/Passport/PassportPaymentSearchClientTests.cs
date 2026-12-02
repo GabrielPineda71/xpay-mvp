@@ -12,12 +12,39 @@ public sealed class PassportPaymentSearchClientTests
     public async Task Listado_acota_cuenta_direccion_estado_tiempo_y_snapshot_sin_POST()
     {
         var fake=new Fake();var client=new PassportPaymentSearchClient(fake);
+        fake.Response.PaginationInfo!.FirstRequestTimestamp="2026-01-02T00:00:01.123456789Z";
         await client.ListInboundSettledAsync(Account,new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc),new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc),1,10,"2026-01-02T00:00:01.123456789Z");
         Assert.Contains("account_id="+Account,fake.Path);Assert.Contains("direction=INBOUND&status=SETTLED",fake.Path);
         Assert.Contains("updated_at_after=2026-01-01T00%3A00%3A00.0000000%2B00%3A00",fake.Path);Assert.Contains("updated_at_before=2026-01-02T00%3A00%3A00.0000000%2B00%3A00",fake.Path);
         Assert.DoesNotContain("updated_at_after.seconds",fake.Path);
         Assert.Contains("page_params.first_request_timestamp=2026-01-02T00%3A00%3A01.123456789Z",fake.Path);
         Assert.DoesNotContain("first_request_timestamp.seconds",fake.Path);Assert.Equal(1,fake.GetCalls);
+    }
+    [Fact]
+    public async Task Primera_pagina_vacia_admite_el_contrato_real_current_page_cero_sin_inventar_pagos()
+    {
+        var f=new Fake();f.Response.PaginationInfo!.CurrentPage=0;f.Response.PaginationInfo.TotalPages=0;
+        var r=await new PassportPaymentSearchClient(f).ListInboundSettledAsync(
+            Account,DateTime.UtcNow.AddHours(-1),DateTime.UtcNow,1,10,null);
+        Assert.Empty(r.Payments!);Assert.Equal(0,r.PaginationInfo!.TotalElements);
+    }
+    [Theory]
+    [InlineData("pagina_desaparecida")]
+    [InlineData("snapshot_cambiado")]
+    public async Task Pagina_posterior_no_puede_terminar_el_barrido_sin_el_snapshot_original(string caso)
+    {
+        const string snapshot="2026-01-02T00:00:01.123456789Z";
+        var f=new Fake();f.Response.PaginationInfo!.CurrentPage=2;
+        f.Response.PaginationInfo.FirstRequestTimestamp=snapshot;
+        if(caso=="pagina_desaparecida")f.Response.PaginationInfo.TotalPages=0;
+        else
+        {
+            f.Response.PaginationInfo.TotalPages=2;f.Response.PaginationInfo.TotalElements=2;
+            f.Response.PaginationInfo.FirstRequestTimestamp="2026-01-02T00:00:02.123456789Z";
+            f.Response.Payments=[new(){Id="22222222-2222-4222-8222-222222222222"}];
+        }
+        await Assert.ThrowsAsync<PassportProtocolException>(()=>new PassportPaymentSearchClient(f).ListInboundSettledAsync(
+            Account,new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc),new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc),2,1,snapshot));
     }
     [Theory]
     [InlineData("sin_coleccion")][InlineData("sin_paginacion")][InlineData("pagina_incorrecta")][InlineData("total_incoherente")][InlineData("snapshot_ausente")]

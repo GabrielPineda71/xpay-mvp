@@ -28,9 +28,13 @@ public sealed class PassportPaymentSearchClient(IPassportHttpClient http):IPassp
             path+="&page_params.first_request_timestamp="+Uri.EscapeDataString(primerTimestamp);
         }
         var result=await http.GetAsync<PassportListPaymentsResponse>(path,ct)??throw new PassportProtocolException("Listado sin respuesta.");
-        if(result.Payments is null||result.Payments.Count>tamano||result.PaginationInfo?.CurrentPage!=pagina||result.PaginationInfo.TotalPages is not int pages||pages<0||result.PaginationInfo.TotalElements is not int total||total<0||pages>0&&pagina>pages||pages==0&&total!=0)
+        // Production returns current_page=0 for the first, completely empty
+        // listing. That response cannot end an already-started later page.
+        var vaciaInicial=pagina==1&&result.Payments?.Count==0&&result.PaginationInfo is {CurrentPage:0,TotalPages:0,TotalElements:0};
+        if(result.Payments is null||result.Payments.Count>tamano||!vaciaInicial&&result.PaginationInfo?.CurrentPage!=pagina||result.PaginationInfo?.TotalPages is not int pages||pages<0||result.PaginationInfo.TotalElements is not int total||total<0||pages>0&&pagina>pages||pages==0&&(total!=0||pagina>1))
             throw new PassportProtocolException("Paginación no verificable.");
         if(pages>1&&!SnapshotValido(result.PaginationInfo.FirstRequestTimestamp))throw new PassportProtocolException("Listado paginado sin snapshot.");
+        if(primerTimestamp is not null&&!string.Equals(primerTimestamp,result.PaginationInfo.FirstRequestTimestamp,StringComparison.Ordinal))throw new PassportProtocolException("El snapshot del listado cambió.");
         if(pages<=1&&total!=result.Payments.Count||pages>1&&result.Payments.Count==0)throw new PassportProtocolException("Listado paginado incoherente.");
         return result;
     }
