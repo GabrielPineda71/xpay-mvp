@@ -124,16 +124,38 @@ describe('RecaudoLotesEmpresa', () => {
     expect(await screen.findByText(/Lote cancelado antes de cualquier pago/)).toBeInTheDocument();
   });
 
-  it.each(['PAGO_EN_PROCESO', 'APLICADO', 'REQUIERE_REVISION'])(
-    'lote %s: sin generar QR ni cancelar', async (estado) => {
+  it.each([
+    ['PAGO_EN_PROCESO', 'PAGO_EN_PROCESO'],
+    ['APLICADO', 'Pago aplicado'],
+    ['REQUIERE_REVISION', 'REQUIERE_REVISION'],
+  ])(
+    'lote %s: sin generar QR ni cancelar', async (estado, etiqueta) => {
       const l = lote({ estado, motivoRevision: estado === 'REQUIERE_REVISION' ? 'MONTO_NO_COINCIDE' : null });
       rutasGet([l], l);
       const user = userEvent.setup();
       render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="ADMIN_EMPRESA" />);
       await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
-      await screen.findByText(new RegExp(`Lote #5 · corte 2026-11-30 · ${estado}`));
+      await screen.findByText(new RegExp(`Lote #5 · corte 2026-11-30 · ${etiqueta}`));
       expect(screen.queryByRole('button', { name: 'Generar QR de pago' })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Cancelar lote' })).not.toBeInTheDocument();
       if (estado === 'REQUIERE_REVISION') expect(screen.getByText(/no vuelvas a pagar/)).toBeInTheDocument();
     });
+
+  it.each([
+    ['PENDIENTE_PAGO', 'Pendiente de pago'],
+    ['CANCELADO', 'Lote cancelado'],
+    ['APLICADO', 'Pago aplicado'],
+  ])('explica el estado %s sin confundir la cancelación con un pago', async (estado, etiqueta) => {
+    const l = lote({ estado }); rutasGet([l], l);
+    const user = userEvent.setup();
+    render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="CONSULTA_EMPRESA" />);
+    await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
+    expect(await screen.findByText(`Lote #5 · corte 2026-11-30 · ${etiqueta}`)).toBeInTheDocument();
+    expect(screen.getAllByText(etiqueta).length).toBeGreaterThan(0);
+    if (estado === 'CANCELADO') {
+      expect(screen.getByText(/Los anticipos siguen pendientes y pueden agruparse de nuevo/)).toBeInTheDocument();
+      expect(screen.queryByText('Pago aplicado')).not.toBeInTheDocument();
+    }
+    expect(mockPost).not.toHaveBeenCalled();
+  });
 });

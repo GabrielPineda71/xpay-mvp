@@ -34,7 +34,7 @@ public class LibranzaAnticipoService
 
     // ── Obtener corte vigente ─────────────────────────────────────────────────
 
-    public async Task<CorteVigenteResponse?> ObtenerCorteVigenteAsync(
+    public async Task<CorteVigenteResponse> ObtenerCorteVigenteAsync(
         long idEmpleado, DateOnly fechaSimulada)
     {
         var empleado = await _db.LibranzaEmpleados.FindAsync(idEmpleado)
@@ -50,100 +50,27 @@ public class LibranzaAnticipoService
 
         if (cortes.Count == 0) throw new InvalidOperationException("El empleado no tiene cortes de pago configurados.");
 
-        var diaActual = fechaSimulada.Day;
-
-        // Build period list: for each payment day, period is [prev+1..dayPago-1]
-        // Days 0 = before first payment (virtual start)
-        var diasPago = cortes.Select(c => c.DiaPago).OrderBy(d => d).ToList();
-
-        for (int i = 0; i < diasPago.Count; i++)
-        {
-            var diaPago = diasPago[i];
-            var periodoInicio = i == 0 ? 1 : diasPago[i - 1] + 1;
-            var periodoFin    = diaPago - 1;
-
-            if (diaActual >= periodoInicio && diaActual <= periodoFin)
-            {
-                var corte = cortes.First(c => c.DiaPago == diaPago);
-                var param = await ObtenerParametrosAsync(empleado.IdConvenio);
-                var pct   = param?.PorcentajeMaximoCupo ?? convenio.PorcentajeMaximoCupo;
-                var cupoBase = corte.ValorPagoProgramado * pct / 100m;
-                var fechaPago = new DateOnly(fechaSimulada.Year, fechaSimulada.Month, diaPago);
-                if (diaActual > diaPago) fechaPago = fechaPago.AddMonths(1);
-                var cupoUsado = await CalcularCupoUsadoAsync(idEmpleado, diaPago, fechaPago);
-
-                return new CorteVigenteResponse
-                {
-                    DiaPago             = diaPago,
-                    PeriodoInicio       = periodoInicio,
-                    PeriodoFin          = periodoFin,
-                    FechaPago           = fechaPago,
-                    ValorPagoProgramado = corte.ValorPagoProgramado,
-                    PorcentajeCupo      = pct,
-                    CupoBase            = cupoBase,
-                    CupoUsado           = cupoUsado,
-                    CupoDisponible      = Math.Max(0, cupoBase - cupoUsado),
-                    FechaSimulada       = fechaSimulada.ToString("yyyy-MM-dd"),
-                    EsDiaPago           = false,
-                };
-            }
-
-            if (diaActual == diaPago)
-            {
-                if (!convenio.PermiteAnticipodiaPago)
-                    throw new InvalidOperationException(
-                        $"No se permite solicitar anticipo el día de pago (día {diaPago}). " +
-                        "Espere a que se cierre/recaude el corte.");
-
-                var corte = cortes.First(c => c.DiaPago == diaPago);
-                var param = await ObtenerParametrosAsync(empleado.IdConvenio);
-                var pct   = param?.PorcentajeMaximoCupo ?? convenio.PorcentajeMaximoCupo;
-                var cupoBase = corte.ValorPagoProgramado * pct / 100m;
-                var fechaPago = new DateOnly(fechaSimulada.Year, fechaSimulada.Month, diaPago);
-                var cupoUsado = await CalcularCupoUsadoAsync(idEmpleado, diaPago, fechaPago);
-
-                return new CorteVigenteResponse
-                {
-                    DiaPago             = diaPago,
-                    PeriodoInicio       = periodoInicio,
-                    PeriodoFin          = periodoFin,
-                    FechaPago           = fechaPago,
-                    ValorPagoProgramado = corte.ValorPagoProgramado,
-                    PorcentajeCupo      = pct,
-                    CupoBase            = cupoBase,
-                    CupoUsado           = cupoUsado,
-                    CupoDisponible      = Math.Max(0, cupoBase - cupoUsado),
-                    FechaSimulada       = fechaSimulada.ToString("yyyy-MM-dd"),
-                    EsDiaPago           = true,
-                };
-            }
-        }
-
-        // After last payment day of the month: next period is for corte 1 of next month
-        var primerCorte    = cortes.First(c => c.DiaPago == diasPago[0]);
-        var paramFinal     = await ObtenerParametrosAsync(empleado.IdConvenio);
-        var pctFinal       = paramFinal?.PorcentajeMaximoCupo ?? convenio.PorcentajeMaximoCupo;
-        var cupoBaseFinal  = primerCorte.ValorPagoProgramado * pctFinal / 100m;
-        var ultimoDia      = diasPago[^1];
-        var mesBase        = fechaSimulada.Month == 12
-            ? new DateOnly(fechaSimulada.Year + 1, 1, 1)
-            : new DateOnly(fechaSimulada.Year, fechaSimulada.Month + 1, 1);
-        var fechaPagoFinal = new DateOnly(mesBase.Year, mesBase.Month, diasPago[0]);
-        var cupoUsadoFinal = await CalcularCupoUsadoAsync(idEmpleado, diasPago[0], fechaPagoFinal);
-
+        var calendario = CorteNomina.Resolver(fechaSimulada, cortes.Select(c => c.DiaPago).ToList());
+        var corte = cortes[calendario.IndiceCorte];
+        var param = await ObtenerParametrosAsync(empleado.IdConvenio);
+        var pct = param?.PorcentajeMaximoCupo ?? convenio.PorcentajeMaximoCupo;
+        var cupoBase = corte.ValorPagoProgramado * pct / 100m;
+        var cupoUsado = await CalcularCupoUsadoAsync(idEmpleado, corte.DiaPago, calendario.FechaPago);
+        var disponible = Math.Max(0, cupoBase - cupoUsado);
         return new CorteVigenteResponse
         {
-            DiaPago             = diasPago[0],
-            PeriodoInicio       = ultimoDia + 1,
-            PeriodoFin          = diasPago[0] - 1,
-            FechaPago           = fechaPagoFinal,
-            ValorPagoProgramado = primerCorte.ValorPagoProgramado,
-            PorcentajeCupo      = pctFinal,
-            CupoBase            = cupoBaseFinal,
-            CupoUsado           = cupoUsadoFinal,
-            CupoDisponible      = Math.Max(0, cupoBaseFinal - cupoUsadoFinal),
-            FechaSimulada       = fechaSimulada.ToString("yyyy-MM-dd"),
-            EsDiaPago           = false,
+            DiaPago = corte.DiaPago,
+            PeriodoInicio = calendario.InicioPeriodo.Day,
+            PeriodoFin = calendario.FinPeriodo.Day,
+            FechaPago = calendario.FechaPago,
+            ValorPagoProgramado = corte.ValorPagoProgramado,
+            PorcentajeCupo = pct,
+            CupoBase = cupoBase,
+            CupoUsado = cupoUsado,
+            CupoDisponibleBase = disponible,
+            CupoDisponible = disponible,
+            FechaSimulada = fechaSimulada.ToString("yyyy-MM-dd"),
+            EsDiaPago = calendario.EsDiaPago,
         };
     }
 
@@ -166,6 +93,54 @@ public class LibranzaAnticipoService
             .OrderByDescending(p => p.IdParametro)
             .FirstOrDefaultAsync();
 
+    private static string? MotivoBloqueo(CorteVigenteResponse corte, LibranzaEmpresaConvenio convenio,
+        IReadOnlyCollection<LibranzaAnticipo> anteriores)
+    {
+        if (anteriores.Count > 0)
+            return anteriores.Any(a => a.FechaPagoProgramada is null)
+                ? "Hay un anticipo anterior que necesita revisión de XPAY. No puedes solicitar otro hasta confirmar su pago."
+                : "Tienes anticipos de cortes anteriores pendientes de pago aplicado. Podrás solicitar otro cuando se aplique el pago de tu empresa.";
+        return corte.EsDiaPago && !convenio.PermiteAnticipodiaPago
+            ? "Tu convenio no permite solicitar anticipos el día de pago. El próximo corte ya está disponible para consulta."
+            : null;
+    }
+
+    private async Task<List<LibranzaAnticipo>> ObtenerPendientesAnterioresAsync(
+        long idEmpleado, DateOnly fechaPagoActual, bool bloquear)
+    {
+        // En desembolso se ejecuta dentro de su transacción y después del lock
+        // del empleado. Los locks de las obligaciones esperan un pago en curso;
+        // se leen instancias nuevas para no autorizar por tracking obsoleto.
+        var query = bloquear
+            ? _db.LibranzaAnticipos.FromSqlInterpolated($"SELECT * FROM libranza_anticipos WITH (UPDLOCK, ROWLOCK) WHERE id_empleado = {idEmpleado} AND (fecha_pago_programada IS NULL OR fecha_pago_programada < {fechaPagoActual})")
+            : _db.LibranzaAnticipos.Where(a => a.IdEmpleado == idEmpleado
+                && (a.FechaPagoProgramada == null || a.FechaPagoProgramada < fechaPagoActual));
+        var anteriores = await query.AsNoTracking()
+            .Where(a => EstadosActivos.Contains(a.Estado) || a.Estado == "PAGADO" || a.IdTransaccionLedgerDesembolso != null)
+            .OrderBy(a => a.IdAnticipo).ToListAsync();
+        if (anteriores.Count == 0) return [];
+        var idsLedger = anteriores.Where(a => a.IdTransaccionLedgerPago.HasValue)
+            .Select(a => a.IdTransaccionLedgerPago!.Value).Distinct().ToList();
+        if (idsLedger.Count == 0) return anteriores;
+        var ledgers = await _db.LedgerTransacciones.AsNoTracking()
+            .Where(t => idsLedger.Contains(t.IdTransaccionLedger)).ToDictionaryAsync(t => t.IdTransaccionLedger);
+        var asientos = await (from m in _db.LedgerMovimientos.AsNoTracking()
+            join c in _db.LedgerCuentas.AsNoTracking() on m.IdCuenta equals c.IdCuenta
+            where idsLedger.Contains(m.IdTransaccionLedger)
+            select new PagoNominaAplicado.Asiento(m, c.Codigo, c.IdUnidadNegocio)).ToListAsync();
+        var lotes = await _db.LibranzaLotesRecaudo.AsNoTracking()
+            .Where(l => l.IdTransaccionLedgerAplicacion.HasValue && idsLedger.Contains(l.IdTransaccionLedgerAplicacion.Value))
+            .ToListAsync();
+        var idsLotes = lotes.Select(l => l.IdLote).ToList();
+        var detalles = await _db.LibranzaLoteRecaudoDetalles.AsNoTracking()
+            .Where(d => idsLotes.Contains(d.IdLote)).ToListAsync();
+        var pruebasLote = lotes.Select(l => new PagoNominaAplicado.Lote(l,
+            detalles.Where(d => d.IdLote == l.IdLote).ToList())).ToList();
+        return anteriores.Where(a => !PagoNominaAplicado.EsCoherente(a,
+            a.IdTransaccionLedgerPago is { } id && ledgers.TryGetValue(id, out var t) ? t : null,
+            asientos.Where(x => x.Movimiento.IdTransaccionLedger == a.IdTransaccionLedgerPago).ToList(), pruebasLote)).ToList();
+    }
+
     // ── Mi cupo (cliente) ─────────────────────────────────────────────────────
 
     public async Task<MiCupoResponse> GetMiCupoAsync(long idUsuario, DateOnly fechaSimulada)
@@ -180,23 +155,18 @@ public class LibranzaAnticipoService
         var convenio = await _db.LibranzaEmpresasConvenio.FindAsync(empleado.IdConvenio)
             ?? throw new InvalidOperationException("Convenio no encontrado.");
 
-        CorteVigenteResponse? corte = null;
-        try { corte = await ObtenerCorteVigenteAsync(empleado.IdEmpleado, fechaSimulada); }
-        catch (InvalidOperationException) { /* día de pago bloqueado, corte null */ }
+        var corte = await ObtenerCorteVigenteAsync(empleado.IdEmpleado, fechaSimulada);
+        var anteriores = await ObtenerPendientesAnterioresAsync(empleado.IdEmpleado, corte.FechaPago, bloquear: false);
+        var motivo = MotivoBloqueo(corte, convenio, anteriores);
+        if (motivo is not null) corte.CupoDisponible = 0;
 
         // Anticipos del período vigente (todos los estados activos que consumen cupo)
-        var anticiposActivos = corte != null
-            ? await _db.LibranzaAnticipos
-                .Where(a => a.IdEmpleado         == empleado.IdEmpleado
-                         && a.DiaPagoCorte        == corte.DiaPago
-                         && a.FechaPagoProgramada == corte.FechaPago
-                         && EstadosActivos.Contains(a.Estado))
-                .OrderByDescending(a => a.FechaSolicitud)
-                .ToListAsync()
-            : await _db.LibranzaAnticipos
-                .Where(a => a.IdEmpleado == empleado.IdEmpleado && EstadosActivos.Contains(a.Estado))
-                .OrderByDescending(a => a.FechaSolicitud)
-                .ToListAsync();
+        var anticiposActivos = await _db.LibranzaAnticipos.AsNoTracking()
+            .Where(a => a.IdEmpleado == empleado.IdEmpleado
+                     && a.DiaPagoCorte == corte.DiaPago
+                     && a.FechaPagoProgramada == corte.FechaPago
+                     && EstadosActivos.Contains(a.Estado))
+            .OrderByDescending(a => a.FechaSolicitud).ToListAsync();
 
         var historial = await _db.LibranzaAnticipos
             .Where(a => a.IdEmpleado == empleado.IdEmpleado && !EstadosActivos.Contains(a.Estado))
@@ -213,6 +183,9 @@ public class LibranzaAnticipoService
             NumeroDocumento    = empleado.NumeroDocumento,
             PeriodicidadPago   = empleado.PeriodicidadPago,
             CorteVigente       = corte,
+            PuedeSolicitarAnticipo = motivo is null && corte.CupoDisponible > 0,
+            MotivoBloqueo = motivo,
+            AnticiposPendientesAnteriores = anteriores.Select(ToAnticipoResponse).ToList(),
             AnticiposActivos   = anticiposActivos.Select(ToAnticipoResponse).ToList(),
             HistorialAnticipos = historial.Select(ToAnticipoResponse).ToList(),
         };
@@ -249,7 +222,7 @@ public class LibranzaAnticipoService
 
         var fechaSimulada = req.FechaSimulada is not null
             ? DateOnly.Parse(req.FechaSimulada)
-            : DateOnly.FromDateTime(DateTime.UtcNow);
+            : default;
 
         const string endpoint = IdempotencyEndpoints.LibranzaAnticipoDesembolso;
         var requestHash = IdempotencyHashHelper.ComputeAnticipoLibranzaHash(
@@ -321,6 +294,13 @@ public class LibranzaAnticipoService
             asoc = await new LibranzaAutorizacionAnticipoService(_db).ExigirEnDesembolsoAsync(
                 idUsuario, empleado.IdEmpleado, asoc.IdEmpleadoUsuario);
 
+            // Una solicitud nueva pudo esperar el lock al cruzar medianoche.
+            // La decisión de corte y los timestamps usan este mismo instante;
+            // un replay ya salió por su recibo, sin recalcular su fecha.
+            var ahoraOperacion = DateTime.UtcNow;
+            if (req.FechaSimulada is null)
+                fechaSimulada = DateOnly.FromDateTime(ColombiaTime.DesdeUtc(ahoraOperacion));
+
             var convenio = await _db.LibranzaEmpresasConvenio.FindAsync(empleado.IdConvenio)
                 ?? throw new InvalidOperationException("Convenio no encontrado.");
             await _db.Entry(convenio).ReloadAsync();
@@ -337,17 +317,17 @@ public class LibranzaAnticipoService
                 throw new InvalidOperationException(
                     $"El valor solicitado ({req.ValorSolicitado:0.00}) es inferior al mínimo de anticipo ({param.MontoMinimoAnticipo:0.00}).");
 
-            // Sin límite de cantidad de anticipos (decisión de producto): la
-            // única restricción acumulativa es el cupo del corte, que
-            // CalcularCupoUsadoAsync suma solo para ese corte. El UPDLOCK sobre
-            // el empleado serializa solicitudes concurrentes del mismo cupo.
-            // PermiteAnticipoMultiple/MaxAnticipacionesActivos ya no limitan.
+            // Se permiten múltiples anticipos del mismo corte dentro del cupo.
+            // Una obligación de un corte anterior necesita pago aplicado antes
+            // de habilitar otro corte. El recibo idempotente se resolvió antes
+            // de esta regla: recuperar una operación nunca desembolsa de nuevo.
             var corte = await ObtenerCorteVigenteAsync(empleado.IdEmpleado, fechaSimulada)
                 ?? throw new InvalidOperationException(
                     "No hay corte de pago vigente para la fecha simulada indicada.");
 
-            if (corte.EsDiaPago && !convenio.PermiteAnticipodiaPago)
-                throw new InvalidOperationException("No se permite anticipos el día de pago.");
+            var anteriores = await ObtenerPendientesAnterioresAsync(empleado.IdEmpleado, corte.FechaPago, bloquear: true);
+            if (MotivoBloqueo(corte, convenio, anteriores) is { } motivo)
+                throw new InvalidOperationException(motivo);
 
             if (req.ValorSolicitado > corte.CupoDisponible)
                 throw new InvalidOperationException(
@@ -395,7 +375,7 @@ public class LibranzaAnticipoService
                 ?? throw new InvalidOperationException("La wallet no tiene registro de saldo.");
             await _db.Entry(saldo).ReloadAsync();
 
-            var now = DateTime.UtcNow;
+            var now = ahoraOperacion;
 
             // Create anticipo record
             var anticipo = new LibranzaAnticipo

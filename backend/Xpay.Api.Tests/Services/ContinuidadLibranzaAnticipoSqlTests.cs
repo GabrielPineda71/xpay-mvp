@@ -211,10 +211,11 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
     { public bool Done; public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand c, CommandEventData e, InterceptionResult<DbDataReader> r, CancellationToken ct = default)
         { if (!Done && c.CommandText.Contains("INSERT") && c.CommandText.Contains("[wallet_idempotencia]")) { Done = true; await callback(); } return r; } }
 
-    private sealed class Fixture(string cs) : IAsyncDisposable
+    internal sealed class Fixture(string cs) : IAsyncDisposable
     {
         private readonly BrebContinuidadFixture cuenta = new(cs);
         private long convenio;
+        public long Convenio => convenio;
         public long Usuario => cuenta.Usuario; public long Wallet => cuenta.Wallet; public long Empleado { get; private set; }
         public XpayDbContext Abrir(params IInterceptor[] interceptors) => new(new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(cs).AddInterceptors(interceptors).Options);
         public LibranzaAnticipoService Servicio(XpayDbContext db) => new(db, NullLogger<LibranzaAnticipoService>.Instance,
@@ -257,6 +258,10 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
         public async ValueTask DisposeAsync()
         {
             await using (var db = Abrir()) { if (Usuario > 0) await db.PinesTransaccionales.Where(p => p.IdUsuario == Usuario).ExecuteDeleteAsync();
+                if (convenio > 0) {
+                    var idsLote = await db.LibranzaLotesRecaudo.Where(l => l.IdConvenio == convenio).Select(l => l.IdLote).ToListAsync();
+                    await db.LibranzaLoteRecaudoDetalles.Where(d => idsLote.Contains(d.IdLote)).ExecuteDeleteAsync();
+                    await db.LibranzaLotesRecaudo.Where(l => l.IdConvenio == convenio).ExecuteDeleteAsync(); }
                 if (Empleado > 0) { await db.LibranzaAnticipos.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleadoUsuarios.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync();
                     await db.LibranzaEmpleadoCortesPago.Where(c => c.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleados.Where(e => e.IdEmpleado == Empleado).ExecuteDeleteAsync(); }
                 if (convenio > 0) { await db.LibranzaRangosCobro.Where(r => r.IdConvenio == convenio).ExecuteDeleteAsync(); await db.LibranzaParametrosEmpresas.Where(p => p.IdConvenio == convenio).ExecuteDeleteAsync(); await db.LibranzaEmpresasConvenio.Where(c => c.IdConvenio == convenio).ExecuteDeleteAsync(); } }

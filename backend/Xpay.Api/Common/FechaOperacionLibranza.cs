@@ -6,11 +6,11 @@ namespace Xpay.Api.Common;
 // es la ÚNICA autoridad. En productivo cualquier valor presente (válido, vacío,
 // espacios o basura) se rechaza SIN parsearlo; ninguna configuración lo
 // reactiva. Helper puro: no lee IConfiguration, IHostEnvironment ni el reloj
-// (recibe hoyUtc), y no añade reglas de rango: en no productivo conserva el
+// (recibe hoyColombia), y no añade reglas de rango: en no productivo conserva el
 // parseo existente (DateOnly.TryParse).
 public enum ResultadoFechaLibranza
 {
-    // El cliente no envió fecha (null): fecha efectiva = hoyUtc.
+    // El cliente no envió fecha (null): fecha efectiva = hoyColombia.
     NoSuministrada,
     // Ambiente no productivo y fecha válida: fecha efectiva = la enviada.
     Simulada,
@@ -23,10 +23,10 @@ public enum ResultadoFechaLibranza
 public static class FechaOperacionLibranza
 {
     public static ResultadoFechaLibranza Resolver(
-        IAmbienteXpay ambiente, string? fechaSolicitada, DateOnly hoyUtc, out DateOnly fecha)
+        IAmbienteXpay ambiente, string? fechaSolicitada, DateOnly hoyColombia, out DateOnly fecha)
     {
         ArgumentNullException.ThrowIfNull(ambiente);
-        fecha = hoyUtc;
+        fecha = hoyColombia;
 
         if (fechaSolicitada is null)
             return ResultadoFechaLibranza.NoSuministrada;
