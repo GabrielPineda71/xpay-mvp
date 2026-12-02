@@ -673,12 +673,73 @@ ESTADO_VENTA_LIQ=$(echo "$LIQUIDACION"  | jq -r '.data.estadoVenta')
 [[ "$ESTADO_VENTA_LIQ" == "LIQUIDADA" ]] || fail "estadoVenta esperado LIQUIDADA, obtenido $ESTADO_VENTA_LIQ"
 ok "Liquidación → idComercio=$ID_COMERCIO  idWalletComercio=$ID_WALLET_COMERCIO  estadoVenta=$ESTADO_VENTA_LIQ"
 
-info "Doble liquidación debe retornar error"
+# COM01: repetir una liquidación confirmada recupera el recibo original.
+# Además de comparar la respuesta, comprobar en la BD efímera de CI que el
+# replay no creó otra aplicación, otro crédito ni alteró el saldo histórico.
+ID_LIQUIDACION=$(echo "$LIQUIDACION" | jq -r '.data.idLiquidacion')
+VALOR_NETO_LIQ=$(echo "$LIQUIDACION" | jq -r '.data.valorNeto')
+for ID_CI in "$ID_VENTA_QR" "$ID_WALLET_COMERCIO" "$ID_LIQUIDACION" "$ID_COMERCIO"; do
+  [[ "$ID_CI" =~ ^[1-9][0-9]*$ ]] || fail "Identificador inválido en recibo de liquidación CI"
+done
+[[ "$VALOR_NETO_LIQ" =~ ^[0-9]+([.][0-9]+)?$ ]] \
+  || fail "Valor neto inválido en recibo de liquidación CI"
+
+liquidacion_snapshot_ci() {
+  "$SQLCMD" -S "$DB_HOST" -U "$DB_USER" -P "$SA_PASS" \
+    -d "$DB_NAME" -b -C -h -1 \
+    -Q "SET NOCOUNT ON;
+DECLARE @venta BIGINT=$ID_VENTA_QR, @wallet BIGINT=$ID_WALLET_COMERCIO,
+        @liquidacion BIGINT=$ID_LIQUIDACION, @comercio BIGINT=$ID_COMERCIO, @neto DECIMAL(18,2)=$VALOR_NETO_LIQ;
+IF (SELECT COUNT(*) FROM dbo.comercio_liquidaciones_venta WHERE id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.liquidacion_comercio_detalle WHERE id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.liquidaciones_comercio l JOIN dbo.liquidacion_comercio_detalle d ON d.id_liquidacion=l.id_liquidacion WHERE d.id_venta_qr=@venta)<>1
+ OR (SELECT COUNT(*) FROM dbo.ledger_transacciones t WHERE
+      (t.tipo_transaccion='LIQUIDACION_QR' AND t.referencia_tipo='ventas_qr' AND t.referencia_id=@venta)
+      OR (t.tipo_transaccion='LIBERACION_DISPONIBILIDAD_QR' AND t.referencia_tipo='comercio_ventas_qr_disponibilidad'
+          AND t.referencia_id IN (SELECT id_disponibilidad FROM dbo.comercio_ventas_qr_disponibilidad WHERE id_venta_qr=@venta)))<>1
+ OR (SELECT COUNT(*) FROM dbo.wallet_movimientos WHERE id_wallet=@wallet AND referencia_tipo='ventas_qr' AND referencia_id=@venta AND naturaleza='C' AND estado='APLICADO')<>1
+    THROW 51063, 'CI: una venta debe tener una sola liquidacion y un solo credito.', 1;
+DECLARE @ledger BIGINT, @saldoAntes DECIMAL(18,2), @saldoDespues DECIMAL(18,2), @saldoActual DECIMAL(18,2), @recibo NVARCHAR(MAX);
+SELECT @ledger=r.id_transaccion_ledger,@recibo=r.comprobante_json
+FROM dbo.comercio_liquidaciones_venta r
+JOIN dbo.liquidaciones_comercio l ON l.id_liquidacion=@liquidacion AND l.id_transaccion_ledger=r.id_transaccion_ledger
+JOIN dbo.liquidacion_comercio_detalle d ON d.id_liquidacion=l.id_liquidacion AND d.id_venta_qr=r.id_venta_qr
+JOIN dbo.ventas_qr v ON v.id_venta_qr=r.id_venta_qr AND v.id_transaccion_liquidacion=r.id_transaccion_ledger
+WHERE r.id_venta_qr=@venta AND r.id_wallet=@wallet AND l.id_wallet_comercio=@wallet
+  AND r.id_comercio=@comercio AND l.id_comercio=@comercio AND v.id_comercio=@comercio
+  AND l.estado='APLICADA' AND v.estado='LIQUIDADA' AND l.valor_neto=@neto AND d.valor_neto=@neto
+  AND JSON_VALUE(r.comprobante_json,'$.Liquidacion.IdLiquidacion')=CONVERT(NVARCHAR(30),@liquidacion)
+  AND TRY_CONVERT(BIGINT,JSON_VALUE(r.comprobante_json,'$.Liquidacion.IdTransaccionLedger'))=r.id_transaccion_ledger;
+SELECT @saldoAntes=saldo_antes,@saldoDespues=saldo_despues FROM dbo.wallet_movimientos
+WHERE id_wallet=@wallet AND id_transaccion_ledger=@ledger AND referencia_tipo='ventas_qr' AND referencia_id=@venta
+  AND naturaleza='C' AND estado='APLICADO' AND valor=@neto;
+SELECT @saldoActual=saldo_disponible FROM dbo.wallet_saldos WHERE id_wallet=@wallet;
+IF @ledger IS NULL OR @recibo IS NULL OR @saldoAntes IS NULL OR @saldoDespues IS NULL OR @saldoActual IS NULL
+ OR @saldoDespues<>@saldoAntes+@neto OR @saldoActual<>@saldoDespues
+ OR TRY_CONVERT(DECIMAL(18,2),JSON_VALUE(@recibo,'$.SaldoAntes')) IS NULL
+ OR TRY_CONVERT(DECIMAL(18,2),JSON_VALUE(@recibo,'$.SaldoAntes'))<>@saldoAntes
+ OR (SELECT COUNT(*) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger)<>2
+ OR COALESCE((SELECT SUM(valor) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger AND naturaleza='D'),0)<>@neto
+ OR COALESCE((SELECT SUM(valor) FROM dbo.ledger_movimientos WHERE id_transaccion_ledger=@ledger AND naturaleza='C'),0)<>@neto
+    THROW 51063, 'CI: el recibo, ledger y saldo historico deben coincidir.', 1;
+SELECT CONCAT(@ledger,'|',@saldoAntes,'|',@saldoDespues,'|',@saldoActual,'|',CONVERT(VARCHAR(64),HASHBYTES('SHA2_256',@recibo),2));" \
+    | tr -d ' \r\n'
+}
+
+LIQ_SNAPSHOT_ANTES=$(liquidacion_snapshot_ci) || fail "No se pudo verificar la liquidación original en CI"
+[[ "$LIQ_SNAPSHOT_ANTES" =~ ^[1-9][0-9]*\|[0-9]+\.[0-9]{2}\|[0-9]+\.[0-9]{2}\|[0-9]+\.[0-9]{2}\|[A-F0-9]{64}$ ]] \
+  || fail "Snapshot de liquidación CI incompleto"
+info "Repetir liquidación recupera el mismo recibo sin otro abono"
 DOBLE_LIQ=$(post_auth_json "$TOKEN_ADMIN" "$API_URL/api/comercios/liquidar-venta-qr" \
-  "{\"idVentaQr\": $ID_VENTA_QR, \"creadoPor\": $ID_USUARIO_A}") || true
-[[ "$(echo "$DOBLE_LIQ" | jq -r '.success' 2>/dev/null || echo false)" != "true" ]] \
-  || fail "La doble liquidación debió fallar"
-ok "Doble liquidación rechazada ✓"
+  "{\"idVentaQr\": $ID_VENTA_QR, \"creadoPor\": $ID_USUARIO_A}") \
+  || fail "Replay de liquidación no devolvió HTTP exitoso"
+assert_ok "$DOBLE_LIQ" "replay de liquidación QR"
+[[ "$(echo "$DOBLE_LIQ" | jq -Sc '.data')" == "$(echo "$LIQUIDACION" | jq -Sc '.data')" ]] \
+  || fail "Replay de liquidación no devolvió el recibo original exacto"
+LIQ_SNAPSHOT_DESPUES=$(liquidacion_snapshot_ci) || fail "No se pudo verificar el replay de liquidación en CI"
+[[ "$LIQ_SNAPSHOT_DESPUES" == "$LIQ_SNAPSHOT_ANTES" ]] \
+  || fail "Replay modificó el ledger, recibo o saldo de la liquidación original"
+ok "Replay de liquidación → recibo original, un ledger y un abono ✓"
 
 # ════════════════════════════════════════════════════
 # FASE 5 — Solicitud de retiro del comercio
