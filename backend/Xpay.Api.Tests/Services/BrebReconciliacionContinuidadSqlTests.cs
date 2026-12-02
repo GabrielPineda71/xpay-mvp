@@ -188,5 +188,6 @@ public sealed class BrebReconciliacionContinuidadSqlTests
     }
 
     private static JsonElement Datos(IActionResult resultado) =>
-        JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(resultado).Value).GetProperty("data");
+        JsonSerializer.SerializeToElement(Assert.IsType<OkObjectResult>(resultado).Value,
+            new JsonSerializerOptions(JsonSerializerDefaults.Web)).GetProperty("data");
 }
