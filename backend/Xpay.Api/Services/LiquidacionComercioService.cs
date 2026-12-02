@@ -207,7 +207,8 @@ public class LiquidacionComercioService
         }
         catch
         {
-            await transaction.RollbackAsync();
+            try { await transaction.RollbackAsync(); }
+            finally { _db.ChangeTracker.Clear(); }
             throw;
         }
     }

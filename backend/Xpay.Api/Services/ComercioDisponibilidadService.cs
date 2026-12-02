@@ -558,7 +558,8 @@ public class ComercioDisponibilidadService
         }
         catch
         {
-            await tx.RollbackAsync();
+            try { await tx.RollbackAsync(); }
+            finally { _db.ChangeTracker.Clear(); }
             throw;
         }
     }

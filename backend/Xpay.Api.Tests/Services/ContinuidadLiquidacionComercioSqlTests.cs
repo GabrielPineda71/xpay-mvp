@@ -129,6 +129,60 @@ public sealed class ContinuidadLiquidacionComercioSqlTests
         }
     }
 
+    [Theory]
+    [InlineData("legacy", true)]
+    [InlineData("legacy", false)]
+    [InlineData("automatica", true)]
+    [InlineData("automatica", false)]
+    public async Task Fallo_SaveChanges_no_contamina_la_siguiente_venta_del_mismo_contexto_y_permite_reintento(
+        string modo, bool antesDelPrimerLedger)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearAsync();
+        var ventas = new[] { await f.VentaAsync(), await f.VentaAsync() };
+        var fallo = new FallarSaveUnaVez(antesDelPrimerLedger);
+        VentaPrueba fallida;
+        decimal abonoConfirmado;
+        await using (var db = f.Abrir(fallo))
+        {
+            if (modo == "automatica")
+            {
+                var lote = new ComercioLiquidacionAutomaticaService(db, f.Disponibilidad(db),
+                    NullLogger<ComercioLiquidacionAutomaticaService>.Instance);
+                var resultado = await lote.LiquidarVentasVencidasAsync(
+                    DateTime.UtcNow.AddDays(4), f.Aliado, actorId: f.Usuario);
+                var error = Assert.Single(resultado.Errores);
+                fallida = Assert.Single(ventas, venta => venta.Venta == error.IdVentaQr);
+                Assert.Equal(fallida.Disponibilidad, error.IdDisponibilidad);
+                Assert.Equal(1, resultado.CantidadProcesadas);
+                var confirmada = Assert.Single(resultado.Procesadas);
+                Assert.Contains(ventas, venta => venta.Venta == confirmada.IdVentaQr
+                    && venta.Disponibilidad == confirmada.IdDisponibilidad);
+                Assert.NotEqual(fallida.Venta, confirmada.IdVentaQr);
+                abonoConfirmado = confirmada.ValorNeto;
+            }
+            else
+            {
+                fallida = ventas[0];
+                await Assert.ThrowsAsync<InvalidOperationException>(() => f.EjecutarAsync(db, fallida, modo));
+                var confirmada = await f.EjecutarAsync(db, ventas[1], modo);
+                Assert.Equal(ventas[1].Venta, confirmada.IdVentaQr);
+                abonoConfirmado = confirmada.ValorNetoLiberado;
+            }
+            Assert.True(fallo.Ejecutado);
+            Assert.Equal(antesDelPrimerLedger ? 1 : 0, fallo.HeadersAddedAlFallar);
+            Assert.Equal(antesDelPrimerLedger ? 0 : 1, fallo.WalletMovimientosAddedAlFallar);
+        }
+        await f.AssertVentaPendienteSinAplicacionAsync(fallida);
+        await f.AssertAplicacionesAsync(1, abonoConfirmado);
+        await using (var nuevo = f.Abrir())
+        {
+            var recuperada = await f.EjecutarAsync(nuevo, fallida, modo);
+            Assert.Equal(fallida.Venta, recuperada.IdVentaQr);
+            await f.AssertAplicacionesAsync(2, abonoConfirmado + recuperada.ValorNetoLiberado);
+        }
+    }
+
     [Fact]
     public async Task GET_exige_scope_vigente_y_titular_admin_recupera_sin_repetir_dinero()
     {
@@ -289,6 +343,29 @@ public sealed class ContinuidadLiquidacionComercioSqlTests
     {
         public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result, CancellationToken ct = default) => throw new InvalidOperationException("Falla sintética anterior al COMMIT.");
     }
+    private sealed class FallarSaveUnaVez(bool antesDelPrimerLedger) : SaveChangesInterceptor
+    {
+        public bool Ejecutado { get; private set; }
+        public int HeadersAddedAlFallar { get; private set; }
+        public int WalletMovimientosAddedAlFallar { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken ct = default)
+        {
+            if (Ejecutado || eventData.Context is not XpayDbContext db) return new(result);
+            var headers = db.ChangeTracker.Entries<LedgerTransaccion>()
+                .Count(entry => entry.State == EntityState.Added
+                    && entry.Entity.TipoTransaccion is "LIQUIDACION_QR" or "LIBERACION_DISPONIBILIDAD_QR");
+            var movimientos = db.ChangeTracker.Entries<WalletMovimiento>()
+                .Count(entry => entry.State == EntityState.Added
+                    && entry.Entity.TipoMovimiento is "LIQUIDACION_QR_ENTRADA" or "LIBERACION_QR_ENTRADA");
+            if (antesDelPrimerLedger ? headers == 0 : movimientos == 0) return new(result);
+            Ejecutado = true;
+            HeadersAddedAlFallar = headers;
+            WalletMovimientosAddedAlFallar = movimientos;
+            throw new InvalidOperationException("Falla sintética única antes de guardar la liquidación.");
+        }
+    }
     private sealed record VentaPrueba(long Venta, long Disponibilidad);
     private sealed class Fixture(string connection) : IAsyncDisposable
     {
@@ -343,12 +420,41 @@ public sealed class ContinuidadLiquidacionComercioSqlTests
             Assert.Equal(count, await db.WalletMovimientos.CountAsync(x => x.IdWallet == Wallet));
             Assert.Equal(count, await db.LiquidacionesComercios.CountAsync(x => x.IdComercio == Comercio));
             Assert.Equal(count, await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM dbo.comercio_liquidaciones_venta WHERE id_comercio={0}", Comercio).SingleAsync());
+            var ventas = await db.VentasQr.Where(venta => venta.IdComercio == Comercio).Select(venta => venta.IdVentaQr).ToArrayAsync();
+            var disponibilidades = await db.ComercioVentasQrDisponibilidad.Where(d => d.IdComercioExistente == Comercio)
+                .Select(d => d.IdDisponibilidad).ToArrayAsync();
+            Assert.Equal(count, await db.LedgerTransacciones.CountAsync(t => t.ReferenciaId.HasValue
+                && (t.TipoTransaccion == "LIQUIDACION_QR" && t.ReferenciaTipo == "ventas_qr" && ventas.Contains(t.ReferenciaId.Value)
+                    || t.TipoTransaccion == "LIBERACION_DISPONIBILIDAD_QR" && t.ReferenciaTipo == "comercio_ventas_qr_disponibilidad"
+                        && disponibilidades.Contains(t.ReferenciaId.Value))));
+            Assert.Equal(count, await db.LiquidacionComercioDetalles.CountAsync(detalle => ventas.Contains(detalle.IdVentaQr)));
             var ids = await db.LiquidacionesComercios.Where(x => x.IdComercio == Comercio).Select(x => x.IdTransaccionLedger).ToArrayAsync();
             foreach (var id in ids)
             {
                 var mov = await db.LedgerMovimientos.Where(x => x.IdTransaccionLedger == id).ToListAsync();
+                Assert.NotEmpty(mov);
                 Assert.Equal(mov.Where(x => x.Naturaleza == "D").Sum(x => x.Valor), mov.Where(x => x.Naturaleza == "C").Sum(x => x.Valor));
             }
+        }
+        public async Task AssertVentaPendienteSinAplicacionAsync(VentaPrueba venta)
+        {
+            await using var db = Abrir();
+            var pendiente = await db.VentasQr.AsNoTracking().SingleAsync(x => x.IdVentaQr == venta.Venta);
+            Assert.Equal("CONTINGENCIA", pendiente.Estado); Assert.Null(pendiente.IdTransaccionLiquidacion);
+            var disponibilidad = await db.ComercioVentasQrDisponibilidad.AsNoTracking()
+                .SingleAsync(x => x.IdDisponibilidad == venta.Disponibilidad);
+            Assert.Equal("NO_DISPONIBLE", disponibilidad.Estado); Assert.Null(disponibilidad.IdTransaccionLedgerLiberacion);
+            Assert.Null(disponibilidad.ValorNetoLiberado);
+            Assert.Equal(0, await db.LedgerTransacciones.CountAsync(t =>
+                t.TipoTransaccion == "LIQUIDACION_QR" && t.ReferenciaTipo == "ventas_qr" && t.ReferenciaId == venta.Venta
+                || t.TipoTransaccion == "LIBERACION_DISPONIBILIDAD_QR" && t.ReferenciaTipo == "comercio_ventas_qr_disponibilidad"
+                    && t.ReferenciaId == venta.Disponibilidad));
+            Assert.Equal(0, await db.LedgerMovimientos.CountAsync(m => m.ReferenciaTipo == "ventas_qr" && m.ReferenciaId == venta.Venta));
+            Assert.Equal(0, await db.WalletMovimientos.CountAsync(m => m.ReferenciaTipo == "ventas_qr" && m.ReferenciaId == venta.Venta));
+            Assert.Equal(0, await db.LiquidacionComercioDetalles.CountAsync(d => d.IdVentaQr == venta.Venta));
+            Assert.Equal(0, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM dbo.comercio_liquidaciones_venta WHERE id_venta_qr={0}", venta.Venta).SingleAsync());
+            Assert.Null(await Disponibilidad(db).ObtenerLiquidacionAsync(venta.Disponibilidad));
         }
         public async ValueTask DisposeAsync()
         {
