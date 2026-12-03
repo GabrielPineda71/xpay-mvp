@@ -311,6 +311,7 @@ public sealed class CarteraPilotoProduccionFullFlowSqlTests
             ValidadorVersionSeguridad.Registrar(o);
         });
         builder.Services.AddScoped<IAuthorizationHandler,ClaveVigenteAuthorizationHandler>();builder.Services.AddScoped<IAuthorizationHandler,KycAprobadoAuthorizationHandler>();
+        builder.Services.AddSingleton<IAuthorizationHandler,ConsultaContableAuthorizationHandler>();
         builder.Services.AddAuthorization(AutorizacionPoliticas.Configurar);
         builder.Services.AddControllers(o=>o.Filters.Add<CuentaLimitadaFilter>(CuentaLimitadaFilter.Orden)).AddApplicationPart(typeof(CarteraOrdinariaController).Assembly);
         var app=builder.Build();app.UseAuthentication();app.UseAuthorization();app.MapControllers();return app;

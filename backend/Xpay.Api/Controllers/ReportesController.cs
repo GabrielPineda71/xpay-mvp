@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Xpay.Api.Authorization;
+using Xpay.Api.Common;
 using Xpay.Api.Services;
 
 namespace Xpay.Api.Controllers;
@@ -92,10 +94,12 @@ public class ReportesController : ControllerBase
     // evidencia de que el detalle de una transacción ledger puntual sea
     // necesario para operar el flujo de retiros (a diferencia del resumen
     // general, sección siguiente).
-    [Authorize(Roles = "ADMIN_XPAY,SUPERUSUARIO")]
+    [Authorize(Roles = ConsultaContableScope.RolesLedger)]
     [HttpGet("ledger/transaccion/{idTransaccion}")]
+    [CuentaLimitadaPermitida]
     public async Task<IActionResult> LedgerTransaccion(long idTransaccion)
     {
+        _audit.LogSensitiveAction(HttpContext, "ADMIN_LEDGER_DETAIL_ACCESS", new { idTransaccion });
         try
         {
             var data = await _reportes.GetLedgerTransaccionAsync(idTransaccion);

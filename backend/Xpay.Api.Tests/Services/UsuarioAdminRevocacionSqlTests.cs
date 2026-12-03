@@ -1,8 +1,15 @@
 using System.Data.Common;
+using System.Reflection;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Xpay.Api.Authorization;
 using Xpay.Api.Common;
+using Xpay.Api.Controllers;
 using Xpay.Api.Data;
 using Xpay.Api.Exceptions;
 using Xpay.Api.Models;
@@ -21,10 +28,11 @@ public sealed class UsuarioAdminRevocacionSqlTests
 {
     private const string EnvConnString = "ConnectionStrings__XpayConnection";
     private const string RolCartera    = "CARTERA_XPAY";
+    private const string RolContable   = ConsultaContableScope.Rol;
 
     public static TheoryData<string> Operaciones() => new()
     {
-        "activar", "inactivar", "desbloquear", "reset", "asignar", "revocar",
+        "activar", "inactivar", "desbloquear", "reset", "asignar", "revocar", "asignar-contable", "revocar-contable",
     };
 
     // ── Éxito: revoca al objetivo, no al actor ──────────────────────────
@@ -37,7 +45,7 @@ public sealed class UsuarioAdminRevocacionSqlTests
         var creados = new Sembrados();
         try
         {
-            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op == "revocar");
+            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op.StartsWith("revocar"));
             var antes = await FotoAsync(cs, s.Objetivo);
 
             await using (var ctx = NuevoContexto(cs))
@@ -65,6 +73,8 @@ public sealed class UsuarioAdminRevocacionSqlTests
                     break;
                 case "asignar":     Assert.Contains(RolCartera, despues.Roles); break;
                 case "revocar":     Assert.DoesNotContain(RolCartera, despues.Roles); break;
+                case "asignar-contable": Assert.Contains(RolContable, despues.Roles); break;
+                case "revocar-contable": Assert.DoesNotContain(RolContable, despues.Roles); break;
             }
         }
         finally { await LimpiarAsync(cs, creados); }
@@ -81,7 +91,7 @@ public sealed class UsuarioAdminRevocacionSqlTests
         try
         {
             // Estado o rol que hace fallar la transición antes de modificar nada.
-            var s = await SembrarAsync(cs, creados, op, EstadoParaValidacionFallida(op), rolCarteraObjetivo: op == "asignar");
+            var s = await SembrarAsync(cs, creados, op, EstadoParaValidacionFallida(op), rolCarteraObjetivo: op.StartsWith("asignar"));
             var antes = await FotoAsync(cs, s.Objetivo);
 
             await using (var ctx = NuevoContexto(cs))
@@ -106,7 +116,7 @@ public sealed class UsuarioAdminRevocacionSqlTests
         var creados = new Sembrados();
         try
         {
-            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op == "revocar",
+            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op.StartsWith("revocar"),
                 rolActor: "ADMIN_XPAY", rolBaseObjetivo: "SUPERUSUARIO");
             var antes = await FotoAsync(cs, s.Objetivo);
 
@@ -131,7 +141,7 @@ public sealed class UsuarioAdminRevocacionSqlTests
         var creados = new Sembrados();
         try
         {
-            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op == "revocar");
+            var s = await SembrarAsync(cs, creados, op, EstadoParaExito(op), rolCarteraObjetivo: op.StartsWith("revocar"));
             var antes = await FotoAsync(cs, s.Objetivo);
 
             await using (var ctx = ContextoQueFallaAlIncrementar(cs))
@@ -145,6 +155,52 @@ public sealed class UsuarioAdminRevocacionSqlTests
     }
 
     // ── Infraestructura ─────────────────────────────────────────────────
+
+    [Fact]
+    public async Task ConsultaContable_exige_cambio_de_clave_antes_del_ledger_y_conserva_cambio_propio_obligatorio()
+    {
+        if (!TryConnString(out var cs)) return;
+        var creados = new Sembrados();
+        try
+        {
+            var s = await SembrarAsync(cs, creados, "asignar-contable", EstadosUsuario.Activo, false);
+            await using (var write = NuevoContexto(cs))
+            {
+                await new UsuarioAdminService(write).AsignarRolAsync(s.Objetivo, s.Actor, RolContable, null);
+                await write.Usuarios.Where(u => u.IdUsuario == s.Objetivo).ExecuteUpdateAsync(u => u.SetProperty(x => x.RequiereCambioClave, true));
+            }
+            await using var db = NuevoContexto(cs);
+            await using var services = new ServiceCollection().AddLogging().AddSingleton(db)
+                .AddScoped<IAuthorizationHandler, ClaveVigenteAuthorizationHandler>()
+                .AddSingleton<IAuthorizationHandler, ConsultaContableAuthorizationHandler>()
+                .AddAuthorization(AutorizacionPoliticas.Configurar).BuildServiceProvider();
+            var authorization = services.GetRequiredService<IAuthorizationService>();
+            var provider = services.GetRequiredService<IAuthorizationPolicyProvider>();
+            var user = new ClaimsPrincipal(new ClaimsIdentity(new[]
+            {
+                new Claim("idUsuario", s.Objetivo.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                new Claim(ClaimTypes.Role, RolContable), new Claim(ClaimTypes.Role, "USUARIO_FINAL"),
+            }, "test"));
+            async Task<bool> Permitido(Type controller, string name, string verb)
+            {
+                var method = controller.GetMethod(name)!;
+                var attributes = controller.GetCustomAttributes<AuthorizeAttribute>().Concat(method.GetCustomAttributes<AuthorizeAttribute>());
+                var policy = await AuthorizationPolicy.CombineAsync(provider, attributes);
+                Assert.NotNull(policy);
+                var http = new DefaultHttpContext { User = user }; http.Request.Method = verb;
+                http.SetEndpoint(new Endpoint(_ => Task.CompletedTask, new EndpointMetadataCollection(new ControllerActionDescriptor
+                { ControllerTypeInfo = controller.GetTypeInfo(), MethodInfo = method }), "test"));
+                return (await authorization.AuthorizeAsync(user, http, policy!)).Succeeded;
+            }
+            Assert.False(await Permitido(typeof(LedgerConsultasController), nameof(LedgerConsultasController.ListarLedgerTransacciones), "GET"));
+            Assert.False(await Permitido(typeof(ReportesController), nameof(ReportesController.LedgerTransaccion), "GET"));
+            Assert.True(await Permitido(typeof(AuthController), nameof(AuthController.CambiarClaveObligatoria), "POST"));
+            await db.Usuarios.Where(u => u.IdUsuario == s.Objetivo).ExecuteUpdateAsync(u => u.SetProperty(x => x.RequiereCambioClave, false));
+            Assert.True(await Permitido(typeof(LedgerConsultasController), nameof(LedgerConsultasController.ListarLedgerTransacciones), "GET"));
+            Assert.True(await Permitido(typeof(ReportesController), nameof(ReportesController.LedgerTransaccion), "GET"));
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
 
     private sealed record Sembrado(long Actor, long Objetivo, long IdRolCartera);
 
@@ -172,8 +228,8 @@ public sealed class UsuarioAdminRevocacionSqlTests
         "inactivar"   => "USUARIO_INACTIVAR",
         "desbloquear" => "USUARIO_DESBLOQUEAR",
         "reset"       => "USUARIO_RESTABLECER_CLAVE",
-        "asignar"     => "USUARIO_ROL_ASIGNAR",
-        "revocar"     => "USUARIO_ROL_REVOCAR",
+        "asignar" or "asignar-contable" => "USUARIO_ROL_ASIGNAR",
+        "revocar" or "revocar-contable" => "USUARIO_ROL_REVOCAR",
         _             => throw new ArgumentOutOfRangeException(nameof(op)),
     };
 
@@ -185,6 +241,8 @@ public sealed class UsuarioAdminRevocacionSqlTests
         "reset"       => svc.RestablecerClaveAsync(s.Objetivo, s.Actor, null),
         "asignar"     => svc.AsignarRolAsync(s.Objetivo, s.Actor, RolCartera, null),
         "revocar"     => svc.RevocarRolAsync(s.Objetivo, s.IdRolCartera, s.Actor, null),
+        "asignar-contable" => svc.AsignarRolAsync(s.Objetivo, s.Actor, RolContable, null),
+        "revocar-contable" => svc.RevocarRolAsync(s.Objetivo, s.IdRolCartera, s.Actor, null),
         _             => throw new ArgumentOutOfRangeException(nameof(op)),
     };
 
@@ -262,7 +320,8 @@ public sealed class UsuarioAdminRevocacionSqlTests
             .SingleAsync();
         async Task<long> IdRolAsync(string codigo) =>
             await ctx.Roles.Where(r => r.Codigo == codigo).Select(r => r.IdRol).SingleAsync();
-        var idRolCartera = await IdRolAsync(RolCartera);
+        var rolGestionado = op.EndsWith("-contable") ? RolContable : RolCartera;
+        var idRolCartera = await IdRolAsync(rolGestionado);
         var ahora = DateTime.UtcNow;
 
         async Task<long> UsuarioAsync(string prefijo, string estado, params string[] roles)
@@ -303,7 +362,7 @@ public sealed class UsuarioAdminRevocacionSqlTests
         }
 
         var actor = await UsuarioAsync("p0u_act", EstadosUsuario.Activo, rolActor);
-        var rolesObjetivo = rolCarteraObjetivo ? new[] { rolBaseObjetivo, RolCartera } : new[] { rolBaseObjetivo };
+        var rolesObjetivo = rolCarteraObjetivo ? new[] { rolBaseObjetivo, rolGestionado } : new[] { rolBaseObjetivo };
         var objetivo = await UsuarioAsync("p0u_obj", estadoObjetivo, rolesObjetivo);
         return new Sembrado(actor, objetivo, idRolCartera);
     }

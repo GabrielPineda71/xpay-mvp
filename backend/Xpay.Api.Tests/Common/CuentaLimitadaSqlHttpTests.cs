@@ -24,6 +24,7 @@ using Xpay.Api.Controllers;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
 using Xpay.Api.Models;
+using Xpay.Api.Middleware;
 using Xpay.Api.Services;
 using Xunit;
 
@@ -38,6 +39,95 @@ public sealed class CuentaLimitadaSqlHttpTests
 {
     private const string Clave = "Limitada#2026x";
     private const string EnvConnString = "ConnectionStrings__XpayConnection";
+
+    [Fact]
+    public async Task Consulta_contable_publica_verificada_lee_ledger_sin_Wallet_Kyc_y_revoca_JWT_al_asignar_y_revocar()
+    {
+        if (!TryConnString(out var cs)) return;
+        var creados = new List<Alta>(); long ledgerId = 0;
+        try
+        {
+            var contador = await SembrarInicioPublicoAsync(cs, creados);
+            var actor = await SembrarAsync(cs, creados, limitada: false);
+            var config = Configuracion();
+            var previo = await LoginAsync(cs, config, contador);
+            Assert.True(previo.RequierePerfil);
+            long rol;
+            await using (var db = Contexto(cs))
+            {
+                db.UsuarioRoles.Add(new UsuarioRol { IdUsuario = actor.IdUsuario,
+                    IdRol = await db.Roles.Where(r => r.Codigo == "SUPERUSUARIO").Select(r => r.IdRol).SingleAsync(),
+                    Estado = "ACTIVO", FechaAsignacion = DateTime.UtcNow });
+                var tx = new LedgerTransaccion { IdUnidadNegocio = await db.Personas.Where(p => p.IdPersona == contador.IdPersona).Select(p => p.IdUnidadNegocio).SingleAsync(),
+                    TipoTransaccion = "PRUEBA_CONSULTA_CONTABLE", ValorTotal = 0, FechaTransaccion = DateTime.UtcNow, Estado = "REGISTRADA" };
+                db.LedgerTransacciones.Add(tx); await db.SaveChangesAsync(); ledgerId = tx.IdTransaccionLedger;
+                var servicio = new UsuarioAdminService(db);
+                Assert.Contains(await servicio.ListarRolesAsignablesAsync(actor.IdUsuario), r => r.Codigo == ConsultaContableScope.Rol && r.Nombre == "Consulta contable");
+                await servicio.AsignarRolAsync(contador.IdUsuario, actor.IdUsuario, ConsultaContableScope.Rol, "Prueba sintetica");
+                rol = await db.Roles.Where(r => r.Codigo == ConsultaContableScope.Rol).Select(r => r.IdRol).SingleAsync();
+            }
+            await using var app = CrearHost(cs, config, new SondaCuentaLimitada());
+            await app.StartAsync();
+            using var cliente = new HttpClient { BaseAddress = new Uri(Assert.Single(app.Services.GetRequiredService<IServer>()
+                .Features.Get<IServerAddressesFeature>()!.Addresses)) };
+            cliente.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", previo.Token);
+            using (var viejo = await cliente.GetAsync("/api/admin/ledger-transacciones")) Assert.Equal(HttpStatusCode.Unauthorized, viejo.StatusCode);
+
+            var vigente = await LoginAsync(cs, config, contador);
+            Assert.Contains(ConsultaContableScope.Rol, vigente.Roles);
+            Assert.Contains("USUARIO_FINAL", vigente.Roles);
+            Assert.True(vigente.RequierePerfil);
+            cliente.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", vigente.Token);
+            foreach (var ruta in new[] { "/api/admin/ledger-transacciones", $"/api/reportes/ledger/transaccion/{ledgerId}" })
+            {
+                using var lectura = await cliente.GetAsync(ruta);
+                Assert.Equal(HttpStatusCode.OK, lectura.StatusCode);
+            }
+            foreach (var ruta in new[] { "/api/usuarios/mi-perfil", "/api/contactos/estado", "/api/kyc/mi-estado", "/api/pin/estado", "/api/admin/wallets" })
+            {
+                using var fuera = await cliente.GetAsync(ruta);
+                Assert.Equal(HttpStatusCode.Forbidden, fuera.StatusCode);
+            }
+            foreach (var ruta in new[] { "/api/wallets/transferencia", "/api/cartera-ordinaria/confirmar-avance-wallet", "/api/usuarios/registro-final", "/api/pin" })
+            {
+                using var fuera = await cliente.PostAsync(ruta, new StringContent("{invalido", Encoding.UTF8, "application/json"));
+                Assert.Equal(HttpStatusCode.Forbidden, fuera.StatusCode);
+            }
+            await using (var db = Contexto(cs))
+                await db.Usuarios.Where(u => u.IdUsuario == contador.IdUsuario).ExecuteUpdateAsync(u => u.SetProperty(x => x.RequiereCambioClave, true));
+            using (var clavePendiente = await cliente.GetAsync("/api/admin/ledger-transacciones")) Assert.Equal(HttpStatusCode.Forbidden, clavePendiente.StatusCode);
+            const string nueva = "LedgerSafe#9026";
+            using (var cambio = await cliente.PostAsJsonAsync("/api/auth/cambiar-clave-obligatoria", new { claveActual = Clave, claveNueva = nueva, confirmacionClaveNueva = nueva }))
+            {
+                Assert.Equal(HttpStatusCode.OK, cambio.StatusCode);
+                var body = await cambio.Content.ReadFromJsonAsync<JsonElement>();
+                cliente.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", body.GetProperty("data").GetProperty("token").GetString());
+            }
+            using (var lectura = await cliente.GetAsync("/api/admin/ledger-transacciones")) Assert.Equal(HttpStatusCode.OK, lectura.StatusCode);
+            await using (var db = Contexto(cs))
+            {
+                Assert.True(await RegistroPublicoService.EsCuentaLimitadaAsync(db, contador.IdUsuario));
+                Assert.False(await db.Wallets.AnyAsync(w => w.IdPersona == contador.IdPersona));
+                Assert.False(await db.KycVerificaciones.AnyAsync(k => k.IdUsuario == contador.IdUsuario));
+                Assert.True((await db.Usuarios.AsNoTracking().SingleAsync(u => u.IdUsuario == contador.IdUsuario)).EmailVerificado);
+                await new UsuarioAdminService(db).RevocarRolAsync(contador.IdUsuario, rol, actor.IdUsuario, "Prueba sintetica");
+            }
+            using (var viejo = await cliente.GetAsync("/api/admin/ledger-transacciones")) Assert.Equal(HttpStatusCode.Unauthorized, viejo.StatusCode);
+            var sinRol = await LoginAsync(cs, config, contador, nueva);
+            cliente.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", sinRol.Token);
+            using (var denegado = await cliente.GetAsync("/api/admin/ledger-transacciones")) Assert.Equal(HttpStatusCode.Forbidden, denegado.StatusCode);
+            Assert.Equal(0, ((SinHttp)app.Services.GetRequiredService<IHttpClientFactory>()).Intentos);
+        }
+        finally
+        {
+            if (ledgerId != 0)
+            {
+                await using var db = Contexto(cs);
+                await db.LedgerTransacciones.Where(t => t.IdTransaccionLedger == ledgerId).ExecuteDeleteAsync();
+            }
+            await LimpiarAsync(cs, creados);
+        }
+    }
 
     [Fact]
     public async Task Http_cuenta_limitada_bloquea_operaciones_antes_del_body_sin_interrumpir_piloto()
@@ -523,6 +613,10 @@ public sealed class CuentaLimitadaSqlHttpTests
         builder.Services.AddSingleton<IHttpClientFactory>(http ?? new SinHttp());
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddScoped<PerfilService>();
+        builder.Services.AddScoped<AuthService>();
+        builder.Services.AddScoped<AdminService>();
+        builder.Services.AddScoped<ReportesService>();
+        builder.Services.AddScoped<WalletService>();
         builder.Services.AddScoped<RegistroUsuarioFinalService>();
         builder.Services.AddScoped<RegistroInicialService>();
         builder.Services.AddScoped<ContactoVerificacionService>();
@@ -543,6 +637,7 @@ public sealed class CuentaLimitadaSqlHttpTests
             ValidadorVersionSeguridad.Registrar(o);
         });
         builder.Services.AddScoped<IAuthorizationHandler, ClaveVigenteAuthorizationHandler>();
+        builder.Services.AddSingleton<IAuthorizationHandler, ConsultaContableAuthorizationHandler>();
         builder.Services.AddScoped<IAuthorizationHandler, KycAprobadoAuthorizationHandler>();
         builder.Services.AddAuthorization(AutorizacionPoliticas.Configurar);
         builder.Services.AddRateLimiter(o =>
@@ -559,6 +654,7 @@ public sealed class CuentaLimitadaSqlHttpTests
             .AddApplicationPart(typeof(CuentaLimitadaProbeController).Assembly);
         var app = builder.Build();
         app.UseAuthentication();
+        app.UseMiddleware<ConsultaContableScopeMiddleware>();
         app.UseAuthorization();
         app.UseRateLimiter();
         app.MapControllers();
@@ -614,11 +710,11 @@ public sealed class CuentaLimitadaSqlHttpTests
         Entidad = "usuarios", IdEntidad = alta.IdUsuario.ToString(),
     };
 
-    private static async Task<LoginResponse> LoginAsync(string cs, IConfiguration config, Alta alta)
+    private static async Task<LoginResponse> LoginAsync(string cs, IConfiguration config, Alta alta, string clave = Clave)
     {
         await using var db = Contexto(cs);
         return await new AuthService(db, config, AmbienteXpayTests.Ambiente("Production"))
-            .LoginAsync(new LoginRequest { Usuario = alta.Nombre, Password = Clave });
+            .LoginAsync(new LoginRequest { Usuario = alta.Nombre, Password = clave });
     }
 
     private static IConfiguration Configuracion() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

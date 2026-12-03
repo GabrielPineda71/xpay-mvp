@@ -21,7 +21,7 @@ public sealed class CuentaLimitadaFilterTests
     // Solo estas acciones han sido revisadas para el perfil limitado. Una acción
     // nueva, aun dentro de los mismos controladores, no hereda la excepción.
     [Fact]
-    public void Excepciones_solo_en_acciones_revisadas_de_perfil_seguridad_contactos_y_estado_kyc()
+    public void Excepciones_solo_en_acciones_revisadas_de_perfil_seguridad_contactos_estado_kyc_y_ledger()
     {
         var esperadas = new HashSet<string>
         {
@@ -38,6 +38,7 @@ public sealed class CuentaLimitadaFilterTests
             "PreparacionWalletController.Activar",
             "PreparacionWalletController.ActualizarIdentidad",
             "PinController.Estado", "PinController.Crear", "PinController.Cambiar",
+            "LedgerConsultasController.ListarLedgerTransacciones", "ReportesController.LedgerTransaccion",
         };
         var acciones = typeof(UsuariosController).Assembly.GetTypes()
             .Where(t => typeof(ControllerBase).IsAssignableFrom(t))
