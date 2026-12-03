@@ -44,7 +44,13 @@ export const DESCRIPCION_ESTADO: Record<string, string> = {
   PAGO_EN_PROCESO:   'Passport reportó el pago; falta la confirmación de fondos.',
   APLICADO:          'Pago confirmado y aplicado: los anticipos del lote quedaron PAGADOS.',
   REQUIERE_REVISION: 'Se recibió un pago que no coincide con el lote. XPAY lo revisará; no vuelvas a pagar.',
-  CANCELADO:         'Lote cancelado antes de cualquier pago. Sus anticipos pueden agruparse de nuevo.',
+  CANCELADO:         'Lote cancelado antes de cualquier pago. Los anticipos siguen pendientes y pueden agruparse de nuevo.',
+};
+
+const ETIQUETA_ESTADO: Record<string, string> = {
+  PENDIENTE_PAGO: 'Pendiente de pago',
+  CANCELADO: 'Lote cancelado',
+  APLICADO: 'Pago aplicado',
 };
 
 export const MENSAJE_QR_INCIERTO =
@@ -171,7 +177,7 @@ export function RecaudoLotesEmpresa({ idConvenio, rolEmpresa }: { idConvenio: nu
                 <tr key={l.idLote}>
                   <td style={{ padding: '0.4rem 0.5rem' }}>#{l.idLote}</td>
                   <td style={{ padding: '0.4rem 0.5rem' }}>{l.fechaCorte}</td>
-                  <td style={{ padding: '0.4rem 0.5rem' }}><span className="badge badge-info">{l.estado}</span></td>
+                  <td style={{ padding: '0.4rem 0.5rem' }}><span className="badge badge-info">{ETIQUETA_ESTADO[l.estado] ?? l.estado}</span></td>
                   <td style={{ padding: '0.4rem 0.5rem' }}>{l.cantidadDetalles}</td>
                   <td style={{ padding: '0.4rem 0.5rem', fontWeight: 600 }}>{fmt(l.montoTotal)}</td>
                   <td style={{ padding: '0.4rem 0.5rem' }}>
@@ -185,7 +191,7 @@ export function RecaudoLotesEmpresa({ idConvenio, rolEmpresa }: { idConvenio: nu
 
       {lote && (
         <section aria-label={`Lote ${lote.idLote}`} style={{ border: '1px solid #e2e8f0', borderRadius: '8px', padding: '1rem' }}>
-          <h4 style={{ marginTop: 0 }}>Lote #{lote.idLote} · corte {lote.fechaCorte} · {lote.estado}</h4>
+          <h4 style={{ marginTop: 0 }}>Lote #{lote.idLote} · corte {lote.fechaCorte} · {ETIQUETA_ESTADO[lote.estado] ?? lote.estado}</h4>
           <p style={{ fontSize: '0.85rem' }}>{DESCRIPCION_ESTADO[lote.estado] ?? lote.estado}</p>
           {lote.motivoRevision && <p style={{ fontSize: '0.8rem', color: '#92400e' }}>Motivo: {lote.motivoRevision}</p>}
           <div style={{ fontSize: '0.9rem', marginBottom: '0.75rem' }}>

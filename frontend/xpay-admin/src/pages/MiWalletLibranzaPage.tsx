@@ -15,6 +15,7 @@ interface CorteVigente {
   cupoBase: number;
   cupoUsado: number;
   cupoDisponible: number;
+  cupoDisponibleBase?: number;
   fechaSimulada: string;
   esDiaPago: boolean;
 }
@@ -25,7 +26,7 @@ interface AnticipoResponse {
   idEmpleado: number;
   fechaSimulada?: string;
   diaPagoCorte: number;
-  fechaPagoProgramada?: string;
+  fechaPagoProgramada?: string | null;
   valorPagoProgramado: number;
   porcentajeCupo: number;
   valorCupoBase: number;
@@ -48,9 +49,12 @@ interface MiCupo {
   nombresEmpleado: string;
   numeroDocumento: string;
   periodicidadPago: string;
-  corteVigente?: CorteVigente;
+  corteVigente?: CorteVigente | null;
   anticiposActivos: AnticipoResponse[];
   historialAnticipos: AnticipoResponse[];
+  puedeSolicitarAnticipo?: boolean;
+  motivoBloqueo?: string | null;
+  anticiposPendientesAnteriores?: AnticipoResponse[];
 }
 
 type ApiOk<T> = { success: boolean; data: T };
@@ -90,6 +94,18 @@ export function MiWalletLibranzaPage() {
   const [continuidadError, setContinuidadError] = useState('');
   const [consultando, setConsultando] = useState(false);
   const [consultaError, setConsultaError] = useState('');
+  const anterioresPendientes = cupo?.anticiposPendientesAnteriores ?? [];
+  const bloqueoNuevo = cupo?.puedeSolicitarAnticipo === false || anterioresPendientes.length > 0;
+  const mensajeBloqueo = cupo?.motivoBloqueo || (anterioresPendientes.length > 0
+    ? 'Podrás solicitar otro anticipo cuando se aplique el pago de los anteriores.'
+    : (cupo?.corteVigente?.cupoDisponible ?? 0) <= 0
+      ? 'No tienes cupo disponible para solicitar otro anticipo en este corte.'
+      : 'No puedes solicitar un nuevo anticipo en este momento.');
+  const disponibleOperable = bloqueoNuevo ? 0 : cupo?.corteVigente?.cupoDisponible ?? 0;
+  const historialCompleto = cupo ? [...new Map([
+    ...cupo.anticiposActivos, ...cupo.historialAnticipos, ...anterioresPendientes,
+  ].map(a => [a.idAnticipo, a] as const)).values()] : [];
+  const idsPendientesAnteriores = new Set(anterioresPendientes.map(a => a.idAnticipo));
 
   useEffect(() => {
     let vigente = true;
@@ -130,13 +146,17 @@ export function MiWalletLibranzaPage() {
     enCursoRef.current = true; setSolicitando(true); setSolicErr(null); setSolicOk(null);
     try {
       if (!actorRef.current) throw new Error('Vuelve a ingresar antes de solicitar el anticipo.');
+      // Un recibo anterior sigue siendo recuperable. Sin un journal vigente,
+      // el bloqueo impide crear otra intención incluso si se envía el form por código.
+      if (bloqueoNuevo && !intencionPendiente(actorRef.current, ANTICIPO_RUTA))
+        throw new Error(mensajeBloqueo);
       intento = await prepararIntencion(actorRef.current, ANTICIPO_RUTA, { valorSolicitado: v, fechaSimulada: fechaNormalizada });
       setPendiente(intento.intencion);
       // En un reintento el cupo pudo bajar por la operación original. El
       // servidor reproduce su recibo y mantiene los controles del convenio.
-      if (!intento.recuperado && cupo?.corteVigente && v > cupo.corteVigente.cupoDisponible) {
+      if (!intento.recuperado && cupo?.corteVigente && v > disponibleOperable) {
         finalizarIntencion(actorRef.current, intento.intencion); setPendiente(null);
-        throw new Error(`El valor supera tu cupo disponible (${fmt(cupo.corteVigente.cupoDisponible)}).`);
+        throw new Error(`El valor supera tu cupo disponible (${fmt(disponibleOperable)}).`);
       }
       const r = await post<ApiOk<AnticipoResponse>>(ANTICIPO_RUTA,
         { valorSolicitado: v, ...(fechaNormalizada ? { fechaSimulada: fechaNormalizada } : {}), pin },
@@ -212,6 +232,14 @@ export function MiWalletLibranzaPage() {
 
       {cupo && (
         <>
+          {bloqueoNuevo && <section role="alert" className="info-section" aria-label="Solicitudes de anticipo bloqueadas"
+            style={{ marginBottom: '1rem', borderLeft: '3px solid #f59e0b', background: '#fffbeb' }}>
+            <strong>{anterioresPendientes.length > 0 ? 'Anticipos anteriores pendientes de pago' : 'Solicitud de anticipo no disponible'}</strong>
+            <p style={{ margin: '0.4rem 0' }}>{mensajeBloqueo}</p>
+            <button type="button" disabled={loading || solicitando || consultando} onClick={() => void loadCupo(fecha.trim() || undefined)}>
+              Actualizar mi cupo
+            </button>
+          </section>}
           {/* Tabs */}
           <div style={{ display: 'flex', gap: '0.5rem', borderBottom: '2px solid #e2e8f0', marginBottom: '0' }}>
             {(['cupo', 'historial'] as const).map(t => (
@@ -223,7 +251,7 @@ export function MiWalletLibranzaPage() {
                   fontWeight: tab === t ? 600 : 400,
                   cursor: 'pointer', fontSize: '0.9rem', marginBottom: '-2px'
                 }}>
-                {t === 'cupo' ? 'Mi cupo' : `Historial (${cupo.historialAnticipos.length + cupo.anticiposActivos.length})`}
+                {t === 'cupo' ? 'Mi cupo' : `Historial (${historialCompleto.length})`}
               </button>
             ))}
           </div>
@@ -240,6 +268,20 @@ export function MiWalletLibranzaPage() {
                   <div className="info-item"><span className="label">Periodicidad</span><span className="value">{cupo.periodicidadPago}</span></div>
                 </div>
               </div>
+
+              {anterioresPendientes.length > 0 && <section className="info-section" aria-label="Anticipos anteriores pendientes"
+                style={{ marginTop: '1rem' }}>
+                <h3>Pagos de cortes anteriores</h3>
+                <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'grid', gap: '0.75rem' }}>
+                  {anterioresPendientes.map(a => <li key={a.idAnticipo}
+                    style={{ padding: '0.75rem', border: '1px solid #fde68a', borderRadius: '0.5rem' }}>
+                    <strong>Anticipo #{a.idAnticipo}</strong>
+                    <div>Fecha de pago: {a.fechaPagoProgramada ?? 'Por revisar'}</div>
+                    <div>Total a cobrar: {fmt(a.valorTotalACobrar)}</div>
+                    <span className="badge badge-warn">Pendiente de pago aplicado</span>
+                  </li>)}
+                </ul>
+              </section>}
 
               {/* Corte vigente */}
               {cupo.corteVigente ? (
@@ -272,7 +314,7 @@ export function MiWalletLibranzaPage() {
                     </div>
                     <div className="info-item">
                       <span className="label">Cupo disponible</span>
-                      <span className="value" style={{ fontWeight: 700, fontSize: '1.05rem', color: '#166534' }}>{fmt(cupo.corteVigente.cupoDisponible)}</span>
+                      <span className="value" aria-label="Cupo disponible para solicitar" style={{ fontWeight: 700, fontSize: '1.05rem', color: '#166534' }}>{fmt(disponibleOperable)}</span>
                     </div>
                     {cupo.corteVigente.esDiaPago && (
                       <div className="info-item" style={{ gridColumn: 'span 2' }}>
@@ -282,17 +324,17 @@ export function MiWalletLibranzaPage() {
                   </div>
 
                   {/* Solicitar anticipo */}
-                  {(cupo.corteVigente.cupoDisponible > 0 || pendiente) && (
+                  {(disponibleOperable > 0 || pendiente || bloqueoNuevo) && (
                     <div style={{ marginTop: '1rem', padding: '0.75rem', background: '#fff', borderRadius: '0.5rem', border: '1px solid #bfdbfe' }}>
                       <h4 style={{ margin: '0 0 0.75rem', color: '#1e40af' }}>Solicitar anticipo</h4>
                       <form onSubmit={solicitarAnticipo} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                         <div>
                           <label htmlFor="anticipo-valor" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 500, marginBottom: '0.2rem' }}>
-                            Valor (máx. {fmt(cupo.corteVigente.cupoDisponible)})
+                            {bloqueoNuevo && pendiente ? 'Valor del anticipo pendiente' : `Valor (máx. ${fmt(disponibleOperable)})`}
                           </label>
                           <input
                             id="anticipo-valor" type="number" inputMode="numeric" min="1000" step="1000"
-                            value={valor} disabled={solicitando || consultando}
+                            value={valor} disabled={solicitando || consultando || (bloqueoNuevo && !pendiente)}
                             onChange={e => setValor(e.target.value)}
                             placeholder="100000"
                             style={{ padding: '0.35rem 0.6rem', border: '1px solid #93c5fd', borderRadius: '0.375rem', fontSize: '0.9rem', width: '180px' }}
@@ -306,14 +348,15 @@ export function MiWalletLibranzaPage() {
                             id="anticipo-pin"
                             type="password" inputMode="numeric" autoComplete="off"
                             value={pin}
+                            disabled={solicitando || consultando || (bloqueoNuevo && !pendiente)}
                             onChange={e => setPin(soloDigitosPin(e.target.value))}
                             placeholder="·····"
                             style={{ padding: '0.35rem 0.6rem', border: '1px solid #93c5fd', borderRadius: '0.375rem', fontSize: '0.9rem', width: '140px' }}
                           />
                         </div>
-                        <button type="submit" disabled={!listo || solicitando || consultando || !esPinValido(pin)}
+                        <button type="submit" disabled={!listo || solicitando || consultando || !esPinValido(pin) || (bloqueoNuevo && !pendiente)}
                           style={{ padding: '0.4rem 1rem', background: '#1e40af', color: '#fff', border: 'none', borderRadius: '0.375rem', cursor: 'pointer', fontWeight: 600, opacity: solicitando ? 0.7 : 1 }}>
-                          {solicitando ? 'Solicitando...' : 'Solicitar anticipo'}
+                          {solicitando ? 'Solicitando...' : bloqueoNuevo && pendiente ? 'Reintentar anticipo pendiente' : 'Solicitar anticipo'}
                         </button>
                       </form>
                     </div>
@@ -322,8 +365,7 @@ export function MiWalletLibranzaPage() {
               ) : (
                 <div className="info-section" style={{ marginTop: '1rem', borderLeft: '3px solid #f59e0b', background: '#fffbeb' }}>
                   <p style={{ color: '#92400e', fontSize: '0.9rem' }}>
-                    No hay corte de pago vigente para la fecha simulada. Los días 30–31 en periodicidad DECADAL [10/20/30]
-                    quedan fuera del período habilitado. Cambia la fecha simulada.
+                    No hay un corte habilitado para solicitar anticipos en esta fecha.
                   </p>
                 </div>
               )}
@@ -334,18 +376,18 @@ export function MiWalletLibranzaPage() {
                 {cupo.anticiposActivos.length === 0 ? (
                   <p style={{ color: '#718096', fontSize: '0.9rem' }}>
                     No hay anticipos activos para este período.
-                    {cupo.corteVigente && cupo.corteVigente.cupoDisponible > 0 &&
-                      ' Puedes solicitar hasta ' + fmt(cupo.corteVigente.cupoDisponible) + '.'}
+                    {cupo.corteVigente && disponibleOperable > 0 &&
+                      ' Puedes solicitar hasta ' + fmt(disponibleOperable) + '.'}
                   </p>
                 ) : (
                   <>
                     <p style={{ fontSize: '0.82rem', color: '#4a5568', marginBottom: '0.5rem' }}>
-                      Múltiples anticipos permitidos — el único límite es el cupo disponible del período.
+                      Puedes solicitar varios anticipos del mismo corte dentro de tu cupo disponible.
                     </p>
                     <AnticipasTable rows={cupo.anticiposActivos} />
                   </>
                 )}
-                {cupo.corteVigente && cupo.corteVigente.cupoDisponible <= 0 && (
+                {cupo.corteVigente && disponibleOperable <= 0 && !bloqueoNuevo && (
                   <div style={{ marginTop: '0.5rem', padding: '0.5rem 0.75rem', background: '#fff5f5',
                     border: '1px solid #fc8181', borderRadius: '0.5rem', fontSize: '0.85rem', color: '#c53030', fontWeight: 500 }}>
                     Ya usaste el cupo disponible para este período.
@@ -358,9 +400,9 @@ export function MiWalletLibranzaPage() {
           {tab === 'historial' && (
             <div className="info-section" style={{ marginTop: '1rem' }}>
               <h3>Historial de anticipos</h3>
-              {cupo.anticiposActivos.length === 0 && cupo.historialAnticipos.length === 0
+              {historialCompleto.length === 0
                 ? <p style={{ color: '#718096', fontSize: '0.9rem' }}>No tiene anticipos registrados.</p>
-                : <AnticipasTable rows={[...cupo.anticiposActivos, ...cupo.historialAnticipos]} />}
+                : <AnticipasTable rows={historialCompleto} pendientesAplicacion={idsPendientesAnteriores} />}
             </div>
           )}
         </>
@@ -371,7 +413,7 @@ export function MiWalletLibranzaPage() {
   );
 }
 
-function AnticipasTable({ rows }: { rows: AnticipoResponse[] }) {
+function AnticipasTable({ rows, pendientesAplicacion }: { rows: AnticipoResponse[]; pendientesAplicacion?: Set<number> }) {
   if (rows.length === 0) return <p style={{ color: '#718096', fontSize: '0.9rem' }}>Sin registros.</p>;
 
   function fmt(n: number) {
@@ -405,7 +447,8 @@ function AnticipasTable({ rows }: { rows: AnticipoResponse[] }) {
               <td style={{ padding: '0.4rem 0.5rem', borderBottom: '1px solid #f0f0f0' }}>{fmt(a.valorComision)}</td>
               <td style={{ padding: '0.4rem 0.5rem', borderBottom: '1px solid #f0f0f0' }}>{fmt(a.valorIva)}</td>
               <td style={{ padding: '0.4rem 0.5rem', borderBottom: '1px solid #f0f0f0', fontWeight: 700, color: '#1e40af' }}>{fmt(a.valorTotalACobrar)}</td>
-              <td style={{ padding: '0.4rem 0.5rem', borderBottom: '1px solid #f0f0f0' }}>{estadoBadge(a.estado)}</td>
+              <td style={{ padding: '0.4rem 0.5rem', borderBottom: '1px solid #f0f0f0' }}>{pendientesAplicacion?.has(a.idAnticipo)
+                ? <span className="badge badge-warn">Pendiente de pago aplicado</span> : estadoBadge(a.estado)}</td>
             </tr>
           ))}
         </tbody>

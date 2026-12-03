@@ -76,7 +76,7 @@ public class LibranzaClienteController : ControllerBase
             return Unauthorized(new { message = "Token inválido." });
 
         var resultadoFecha = FechaOperacionLibranza.Resolver(
-            _ambiente, fecha, DateOnly.FromDateTime(DateTime.UtcNow), out var fechaSimulada);
+            _ambiente, fecha, DateOnly.FromDateTime(ColombiaTime.DesdeUtc(DateTime.UtcNow)), out var fechaSimulada);
         if (RechazoFecha(resultadoFecha) is { } rechazo)
             return rechazo;
 
@@ -116,11 +116,11 @@ public class LibranzaClienteController : ControllerBase
             return BadRequest(new { message = idempotencyError });
 
         var resultadoFecha = FechaOperacionLibranza.Resolver(
-            _ambiente, req.FechaSimulada, DateOnly.FromDateTime(DateTime.UtcNow), out var fechaSimulada);
+            _ambiente, req.FechaSimulada, DateOnly.FromDateTime(ColombiaTime.DesdeUtc(DateTime.UtcNow)), out var fechaSimulada);
         if (RechazoFecha(resultadoFecha) is { } rechazo)
             return rechazo;
         // Simulada válida (sólo no productivo): ISO para el parseo del servicio.
-        // No suministrada: se conserva null y el servicio usa la fecha UTC actual.
+        // No suministrada: se conserva null y el servicio usa la fecha Colombia actual.
         if (resultadoFecha == ResultadoFechaLibranza.Simulada)
             req.FechaSimulada = fechaSimulada.ToString("yyyy-MM-dd");
 

@@ -67,10 +67,10 @@ public sealed class LibranzaAnticipoMultipleTests
         finally { await LimpiarAsync(cs, creados); }
     }
 
-    // E — un anticipo DESEMBOLSADO de un corte histórico distinto no bloquea
-    // ni consume cupo del corte actual.
+    // E — un anticipo DESEMBOLSADO de un corte histórico distinto
+    // mantiene bloqueado el desembolso del corte actual hasta su pago aplicado.
     [Fact]
-    public async Task AnticipoDesembolsadoDeOtroCorte_NoBloqueaElCorteActual()
+    public async Task AnticipoDesembolsadoDeOtroCorte_BloqueaElCorteActual()
     {
         if (!TryConnString(out var cs)) return;
         var creados = new Sembrados();
@@ -80,12 +80,12 @@ public sealed class LibranzaAnticipoMultipleTests
             var s = await seed.SembrarEmpleadoAsync(creados);
             await seed.SembrarAnticipoHistoricoAsync(s, new DateOnly(2026, 7, 20), 100_000m);
 
-            var r = await SolicitarAsync(cs, s, 300_000m);
-            Assert.Equal("DESEMBOLSADO", r.Estado);
-            Assert.Equal(300_000m, r.ValorSolicitado);
-
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => SolicitarAsync(cs, s, 300_000m));
+            Assert.Contains("cortes anteriores pendientes", ex.Message);
             await using var v = NuevoContexto(cs);
-            Assert.Equal(2, await v.LibranzaAnticipos.AsNoTracking().CountAsync(x => x.IdEmpleado == s.IdEmpleado));
+            Assert.Equal(1, await v.LibranzaAnticipos.AsNoTracking().CountAsync(x => x.IdEmpleado == s.IdEmpleado));
+            Assert.Equal(0m, await v.WalletSaldos.Where(x => x.IdWallet == s.IdWallet).Select(x => x.SaldoDisponible).SingleAsync());
+            Assert.False(await v.WalletMovimientos.AnyAsync(x => x.IdWallet == s.IdWallet));
         }
         finally { await LimpiarAsync(cs, creados); }
     }

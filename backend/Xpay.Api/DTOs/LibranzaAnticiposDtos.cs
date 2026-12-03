@@ -13,6 +13,7 @@ public class CorteVigenteResponse
     public decimal  CupoBase            { get; set; }
     public decimal  CupoUsado           { get; set; }
     public decimal  CupoDisponible      { get; set; }
+    public decimal  CupoDisponibleBase  { get; set; }
     public string   FechaSimulada       { get; set; } = string.Empty;
     public bool     EsDiaPago           { get; set; }
 }
@@ -28,6 +29,9 @@ public class MiCupoResponse
     public string   NumeroDocumento     { get; set; } = string.Empty;
     public string   PeriodicidadPago    { get; set; } = string.Empty;
     public CorteVigenteResponse? CorteVigente { get; set; }
+    public bool PuedeSolicitarAnticipo { get; set; }
+    public string? MotivoBloqueo { get; set; }
+    public List<AnticipoResponse> AnticiposPendientesAnteriores { get; set; } = [];
     public List<AnticipoResponse> AnticiposActivos { get; set; } = [];
     public List<AnticipoResponse> HistorialAnticipos { get; set; } = [];
 }
@@ -129,6 +133,9 @@ public class DiagnosticoCorteItem
     public string   NumeroDocumento     { get; set; } = string.Empty;
     public string   PeriodicidadPago    { get; set; } = string.Empty;
     public CorteVigenteResponse? CorteVigente { get; set; }
+    public bool PuedeSolicitarAnticipo { get; set; }
+    public string? MotivoBloqueo { get; set; }
+    public List<AnticipoResponse> AnticiposPendientesAnteriores { get; set; } = [];
     public string?  Error               { get; set; }
 }
 
