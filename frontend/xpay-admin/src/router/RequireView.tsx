@@ -6,6 +6,7 @@ import { useAuth, getViewForUser, type UserView } from '../auth/AuthContext.tsx'
 // "sin ruta específica". Una sola fuente de verdad para este mapeo:
 // si cambia, actualizar también UserRedirect.
 const HOME_BY_VIEW: Record<UserView, string> = {
+  contabilidad: '/ledger/listado',
   admin:    '/dashboard',
   comercio: '/mi-comercio',
   empresa:  '/mi-empresa',

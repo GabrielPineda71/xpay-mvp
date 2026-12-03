@@ -77,22 +77,4 @@ public class AdminController : ControllerBase
         catch { return StatusCode(500, new { success = false, message = "Error interno listando las ventas QR." }); }
     }
 
-    [HttpGet("ledger-transacciones")]
-    public async Task<IActionResult> ListarLedgerTransacciones(
-        [FromQuery] string?   tipoTransaccion = null,
-        [FromQuery] DateTime? desde           = null,
-        [FromQuery] DateTime? hasta           = null,
-        [FromQuery] int       page            = 1,
-        [FromQuery] int       pageSize        = 20)
-    {
-        _audit.LogSensitiveAction(HttpContext, "ADMIN_LEDGER_ACCESS",
-            new { tipoTransaccion, page, pageSize });
-        try
-        {
-            var data = await _adminService.ListarLedgerTransaccionesAsync(tipoTransaccion, desde, hasta, page, pageSize);
-            return Ok(new { success = true, data });
-        }
-        catch (InvalidOperationException ex) { return BadRequest(new { success = false, message = ex.Message }); }
-        catch { return StatusCode(500, new { success = false, message = "Error interno listando las transacciones ledger." }); }
-    }
 }

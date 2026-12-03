@@ -140,6 +140,12 @@ export function Layout() {
         <span className="nav-brand">{view === 'admin' ? 'XPAY Admin' : 'XPAY'}</span>
 
         <div className="nav-links">
+          {view === 'contabilidad' && (
+            <>
+              <Link to="/ledger/listado">Ledger</Link>
+              <Link to="/ledger">Buscar ledger</Link>
+            </>
+          )}
           {view === 'admin' && (
             <>
               <Link to="/dashboard">Dashboard</Link>

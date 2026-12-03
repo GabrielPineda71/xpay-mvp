@@ -51,6 +51,7 @@ function UserRedirect() {
   const { user } = useAuth();
   if (!user) return <Navigate to="/login" replace />;
   const view = getViewForUser(user);
+  if (view === 'contabilidad') return <Navigate to="/ledger/listado" replace />;
   if (view === 'admin')    return <Navigate to="/dashboard" replace />;
   if (view === 'comercio') return <Navigate to="/mi-comercio" replace />;
   if (view === 'empresa')  return <Navigate to="/mi-empresa" replace />;
@@ -79,6 +80,13 @@ export default function App() {
             <Route element={<Layout />}>
               <Route index element={<UserRedirect />} />
 
+              {/* Sólo las consultas del ledger se comparten con contabilidad. */}
+              <Route element={<RequireView allowedViews={['admin', 'contabilidad']} />}>
+                <Route path="ledger/listado" element={<LedgerTransaccionesListPage />} />
+                <Route path="ledger" element={<LedgerPage />} />
+                <Route path="ledger/:idTransaccion" element={<LedgerPage />} />
+              </Route>
+
               {/* Admin routes */}
               <Route element={<RequireView allowedViews={['admin']} />}>
                 <Route path="dashboard" element={<DashboardPage />} />
@@ -89,9 +97,6 @@ export default function App() {
                 <Route path="comercios" element={<ComercioPage />} />
                 <Route path="comercios/:idComercio" element={<ComercioPage />} />
                 <Route path="ventas-qr/listado" element={<VentasQrListPage />} />
-                <Route path="ledger/listado" element={<LedgerTransaccionesListPage />} />
-                <Route path="ledger" element={<LedgerPage />} />
-                <Route path="ledger/:idTransaccion" element={<LedgerPage />} />
                 <Route path="retiros/listado" element={<RetirosListPage />} />
                 <Route path="retiros" element={<RetiroPage />} />
                 <Route path="retiros/:idRetiro" element={<RetiroPage />} />

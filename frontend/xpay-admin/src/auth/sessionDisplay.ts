@@ -10,6 +10,7 @@ export function perfilEmpresaVisible(rol: string): string {
 
 export function perfilSesionVisible(user: AuthUser, rolComercio?: string | null): string {
   const view = getViewForUser(user);
+  if (view === 'contabilidad') return 'Consulta contable';
   if (view === 'admin') {
     if (user.roles.includes('SUPERUSUARIO')) return 'Superusuario XPAY';
     return user.roles.includes('ADMIN_XPAY') ? 'Administrador XPAY' : 'Operador XPAY';

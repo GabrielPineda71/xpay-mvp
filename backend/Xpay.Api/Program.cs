@@ -299,6 +299,7 @@ builder.Services
 // request. POST /api/auth/cambiar-clave-obligatoria usa la política
 // "SoloAutenticado" (no se combina con DefaultPolicy) para quedar exento.
 builder.Services.AddScoped<IAuthorizationHandler, ClaveVigenteAuthorizationHandler>();
+builder.Services.AddSingleton<IAuthorizationHandler, ConsultaContableAuthorizationHandler>();
 
 // KYC-GATING-001: policy nombrada de opt-in — NO se agrega a DefaultPolicy.
 // Se combina (AND) con el [Authorize]/[Authorize(Roles=...)] ya existente
@@ -562,6 +563,7 @@ if (enableHttpsRedirection)
     app.UseHttpsRedirection();
 app.UseCors("FrontendCorsPolicy");   // antes de autenticación — requerido para preflight
 app.UseAuthentication();
+app.UseMiddleware<ConsultaContableScopeMiddleware>();
 // Después de autenticar: CambiarClavePolicy y DestinatarioWalletPolicy
 // particionan por el claim idUsuario, que antes de UseAuthentication aún no
 // existe (caían siempre a la IP). Las políticas por IP no cambian.

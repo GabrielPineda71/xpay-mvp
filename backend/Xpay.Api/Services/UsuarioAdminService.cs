@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using Xpay.Api.Authorization;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
 using Xpay.Api.DTOs;
@@ -32,7 +33,7 @@ public class UsuarioAdminService
     // TESORERIA_XPAY y COMERCIO son roles técnicos heredados, deliberadamente
     // fuera de esta lista (decisión de producto, USUARIOS-ADMIN-4).
     private static readonly string[] RolesAsignables =
-        { RolSuperusuario, "CARTERA_XPAY", "COMERCIAL_XPAY", "GERENTE_XPAY" };
+        { RolSuperusuario, "CARTERA_XPAY", "COMERCIAL_XPAY", "GERENTE_XPAY", ConsultaContableScope.Rol };
 
     private readonly XpayDbContext _db;
     public UsuarioAdminService(XpayDbContext db) => _db = db;

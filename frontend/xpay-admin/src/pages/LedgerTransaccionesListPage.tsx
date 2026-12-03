@@ -26,40 +26,49 @@ interface ApiResp { success: boolean; data: ListaData; }
 type Filters = { tipoTransaccion: string; desde: string; hasta: string };
 
 const EMPTY: Filters = { tipoTransaccion: '', desde: '', hasta: '' };
+const PAGE_SIZE = 20;
 
 export function LedgerTransaccionesListPage() {
   const navigate = useNavigate();
   const [form,    setForm]    = useState<Filters>(EMPTY);
   const [applied, setApplied] = useState<Filters>(EMPTY);
+  const [page,    setPage]    = useState(1);
   const [data,    setData]    = useState<ListaData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error,   setError]   = useState('');
 
   useEffect(() => {
+    let vigente = true;
     const params = new URLSearchParams();
     if (applied.tipoTransaccion) params.set('tipoTransaccion', applied.tipoTransaccion);
     if (applied.desde)           params.set('desde',           applied.desde);
     if (applied.hasta)           params.set('hasta',           applied.hasta);
-    const qs  = params.toString();
-    const url = `/api/admin/ledger-transacciones${qs ? `?${qs}` : ''}`;
+    params.set('page', String(page));
+    params.set('pageSize', String(PAGE_SIZE));
+    const url = `/api/admin/ledger-transacciones?${params.toString()}`;
 
     setLoading(true);
     setError('');
     get<ApiResp>(url)
-      .then(r => setData(r.data))
-      .catch(err => { setData(null); setError((err as Error).message); })
-      .finally(() => setLoading(false));
-  }, [applied]);
+      .then(r => { if (vigente) setData(r.data); })
+      .catch(err => { if (vigente) { setData(null); setError((err as Error).message); } })
+      .finally(() => { if (vigente) setLoading(false); });
+    return () => { vigente = false; };
+  }, [applied, page]);
 
   function handleBuscar(e: FormEvent) {
     e.preventDefault();
+    setPage(1);
     setApplied({ ...form });
   }
 
   function handleLimpiar() {
+    setPage(1);
     setForm(EMPTY);
     setApplied(EMPTY);
   }
+
+  const totalPaginas = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
 
   return (
     <div className="page">
@@ -67,8 +76,9 @@ export function LedgerTransaccionesListPage() {
 
       <form className="filter-form" onSubmit={handleBuscar}>
         <div className="filter-field">
-          <label>Tipo transacción</label>
+          <label htmlFor="ledger-tipo">Tipo transacción</label>
           <input
+            id="ledger-tipo"
             type="text"
             value={form.tipoTransaccion}
             onChange={e => setForm(f => ({ ...f, tipoTransaccion: e.target.value }))}
@@ -76,16 +86,18 @@ export function LedgerTransaccionesListPage() {
           />
         </div>
         <div className="filter-field">
-          <label>Desde</label>
+          <label htmlFor="ledger-desde">Desde</label>
           <input
+            id="ledger-desde"
             type="date"
             value={form.desde}
             onChange={e => setForm(f => ({ ...f, desde: e.target.value }))}
           />
         </div>
         <div className="filter-field">
-          <label>Hasta</label>
+          <label htmlFor="ledger-hasta">Hasta</label>
           <input
+            id="ledger-hasta"
             type="date"
             value={form.hasta}
             onChange={e => setForm(f => ({ ...f, hasta: e.target.value }))}
@@ -151,6 +163,17 @@ export function LedgerTransaccionesListPage() {
               </table>
             </div>
           )}
+          <nav className="pagination" aria-label="Paginación del ledger">
+            <button type="button" className="btn-search" disabled={page <= 1}
+              onClick={() => setPage(p => Math.max(1, p - 1))}>
+              ← Anterior
+            </button>
+            <span className="pagination-info">Página {data.page} de {totalPaginas}</span>
+            <button type="button" className="btn-search" disabled={page >= totalPaginas}
+              onClick={() => setPage(p => Math.min(totalPaginas, p + 1))}>
+              Siguiente →
+            </button>
+          </nav>
         </>
       )}
     </div>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { get, post } from '../api/client.ts';
 import { fmtDate } from '../utils.ts';
-import { useAuth } from '../auth/AuthContext.tsx';
+import { ROL_CONSULTA_CONTABLE, useAuth } from '../auth/AuthContext.tsx';
 
 interface RolDetalle {
   idRol:           number;
@@ -67,9 +67,8 @@ const CONFIRMACION: Record<Accion, (usuario: string) => string> = {
 const CONFIRMACION_RESTABLECER = (usuario: string) =>
   `¿Confirmas restablecer la contraseña de ${usuario}? La contraseña actual dejará de funcionar inmediatamente. Se generará una contraseña temporal que solo se mostrará una vez.`;
 
-// Fase USUARIOS-ADMIN-4: el cambio de rol no invalida un JWT ya emitido —
-// solo se refleja en el próximo login del usuario objetivo.
-const AVISO_JWT = 'El cambio de rol se reflejará en la próxima sesión del usuario. Una sesión ya abierta puede conservar permisos anteriores hasta que expire el token.';
+// El servidor revoca las sesiones al guardar un cambio de rol.
+const AVISO_JWT = 'Este cambio cerrará las sesiones del usuario. Deberá volver a iniciar sesión para usar sus permisos actualizados.';
 
 function estadoBadge(estado: string) {
   const cls = estado === 'ACTIVO' ? 'badge-ok' : 'badge-warn';
@@ -389,6 +388,12 @@ export function AdminUsuarioDetallePage() {
               </button>
             </div>
 
+            {rolSeleccionado === ROL_CONSULTA_CONTABLE && (
+              <p className="results-meta" role="note">
+                Consulta contable permite ver el ledger. Restringe las operaciones y los cambios de datos,
+                incluso si la cuenta conserva otros roles.
+              </p>
+            )}
             {rolMsg   && <div className="breb-msg-ok">{rolMsg}</div>}
             {rolError && <div className="error-msg">Error: {rolError}</div>}
           </div>

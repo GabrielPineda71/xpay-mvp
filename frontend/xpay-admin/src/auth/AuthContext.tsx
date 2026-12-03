@@ -163,13 +163,18 @@ export function useAuth(): AuthCtx {
 
 // QA/Demo role detection
 // Temporary demo rule documented in docs/QA_DEMO_BUSINESS_USERS.md
-export type UserView = 'admin' | 'wallet' | 'comercio' | 'empresa';
+export const ROL_CONSULTA_CONTABLE = 'CONSULTA_CONTABLE_XPAY';
+export type UserView = 'admin' | 'wallet' | 'comercio' | 'empresa' | 'contabilidad';
 
 export function isAdminUser(user: AuthUser): boolean {
-  return user.roles.includes('ADMIN_XPAY') || user.roles.includes('OPERADOR_XPAY') || user.roles.includes('SUPERUSUARIO');
+  return getViewForUser(user) === 'admin';
 }
 
 export function getViewForUser(user: AuthUser): UserView {
+  // La restricción de consulta prevalece aunque la cuenta tenga otros roles.
+  // La API vuelve a aplicar la misma frontera: esta vista sólo evita ofrecer
+  // pantallas y acciones que el contador no puede utilizar.
+  if (user.roles.includes(ROL_CONSULTA_CONTABLE)) return 'contabilidad';
   if (user.roles.includes('ADMIN_XPAY') || user.roles.includes('OPERADOR_XPAY') || user.roles.includes('SUPERUSUARIO')) return 'admin';
   if (user.roles.includes('COMERCIO') || user.usuario === 'qa.comercio1') return 'comercio';
   // D10 — antes dependía del nombre fijo qa.empresa1, inexistente en PROD.

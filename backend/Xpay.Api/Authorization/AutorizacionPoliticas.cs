@@ -10,6 +10,7 @@ public static class AutorizacionPoliticas
     {
         options.DefaultPolicy = new AuthorizationPolicyBuilder(options.DefaultPolicy)
             .AddRequirements(new ClaveVigenteRequirement())
+            .AddRequirements(new ConsultaContableRequirement())
             .Build();
 
         // P0-A deny-by-default: toda acción sin [Authorize] ni [AllowAnonymous]
@@ -18,7 +19,8 @@ public static class AutorizacionPoliticas
         // explícito, lista cerrada verificada por test.
         options.FallbackPolicy = options.DefaultPolicy;
 
-        options.AddPolicy("SoloAutenticado", policy => policy.RequireAuthenticatedUser());
-        options.AddPolicy("KycAprobado", policy => policy.AddRequirements(new KycAprobadoRequirement()));
+        options.AddPolicy("SoloAutenticado", policy => policy.RequireAuthenticatedUser()
+            .AddRequirements(new ConsultaContableRequirement()));
+        options.AddPolicy("KycAprobado", policy => policy.AddRequirements(new KycAprobadoRequirement(), new ConsultaContableRequirement()));
     }
 }

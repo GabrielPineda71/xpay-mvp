@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { get } from '../api/client.ts';
 import { fmtDate } from '../utils.ts';
-import { useAuth } from '../auth/AuthContext.tsx';
+import { ROL_CONSULTA_CONTABLE, useAuth } from '../auth/AuthContext.tsx';
 import { AltaUsuarioPilotoForm, type AltaPilotoResultado } from '../components/AltaUsuarioPilotoForm.tsx';
 
 interface UsuarioItem {
@@ -145,6 +145,7 @@ export function AdminUsuariosListPage() {
             <option value="ADMIN_XPAY">ADMIN_XPAY</option>
             <option value="SUPERUSUARIO">SUPERUSUARIO</option>
             <option value="OPERADOR_XPAY">OPERADOR_XPAY</option>
+            <option value={ROL_CONSULTA_CONTABLE}>Consulta contable</option>
             <option value="COMERCIO">COMERCIO</option>
             <option value="USUARIO_FINAL">USUARIO_FINAL</option>
           </select>
