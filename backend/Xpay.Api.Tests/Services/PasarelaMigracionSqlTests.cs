@@ -11,6 +11,30 @@ namespace Xpay.Api.Tests.Services;
 [Trait("Category","ContinuidadQaSql")]
 public sealed class PasarelaMigracionSqlTests
 {
+    [Theory]
+    [InlineData("cobro")]
+    [InlineData("fijo")]
+    public async Task QR_Unicode_preserva_8192_caracteres_y_el_esquema_rechaza_8193(string target)
+    {
+        if(!PasarelaSqlFixture.Conexion(out var cs))return;
+        await using var f=new PasarelaSqlFixture(cs);await f.SembrarAsync();await using var db=f.Abrir();
+        var maximo=new string('Ñ',8192);var demasiado=maximo+"Ñ";
+        if(target=="cobro")
+        {
+            var response=await f.CrearAsync();var row=db.PasarelaCobros.Where(x=>x.IdPublico==response.IdPublico);
+            await row.ExecuteUpdateAsync(s=>s.SetProperty(x=>x.QrData,maximo));
+            Assert.Equal(maximo,await row.AsNoTracking().Select(x=>x.QrData).SingleAsync());
+            var error=await Assert.ThrowsAsync<SqlException>(()=>row.ExecuteUpdateAsync(s=>s.SetProperty(x=>x.QrData,demasiado)));Assert.Equal(547,error.Number);
+        }
+        else
+        {
+            var response=await f.Core(db).CrearQrFijoAsync(f.Scope,new("Unicode sintético",f.Sede),Guid.NewGuid());
+            var row=db.PasarelaQrsFijos.Where(x=>x.IdPublico==response.IdPublico);
+            await row.ExecuteUpdateAsync(s=>s.SetProperty(x=>x.QrData,maximo));
+            Assert.Equal(maximo,await row.AsNoTracking().Select(x=>x.QrData).SingleAsync());
+            var error=await Assert.ThrowsAsync<SqlException>(()=>row.ExecuteUpdateAsync(s=>s.SetProperty(x=>x.QrData,demasiado)));Assert.Equal(547,error.Number);
+        }
+    }
     [Fact]
     public async Task Migracion_repetida_preserva_intenciones_saldos_y_comprobantes_sin_activar_comercios()
     {
@@ -26,6 +50,8 @@ public sealed class PasarelaMigracionSqlTests
     [InlineData("columna")]
     [InlineData("filtro")]
     [InlineData("check")]
+    [InlineData("literal_corchetes")]
+    [InlineData("literal_espacios")]
     public async Task Deriva_de_unicidad_o_validacion_falla_sin_repararla(string caso)
     {
         if(!PasarelaSqlFixture.Conexion(out var cs))return;
@@ -35,6 +61,8 @@ public sealed class PasarelaMigracionSqlTests
         {
             "columna"=>"DROP INDEX uq_pasarela_pago_cobro ON dbo.comercio_pasarela_pagos; CREATE UNIQUE INDEX uq_pasarela_pago_cobro ON dbo.comercio_pasarela_pagos(id_publico) WHERE id_cobro IS NOT NULL AND estado='PAID';",
             "filtro"=>"DROP INDEX uq_pasarela_pago_cobro ON dbo.comercio_pasarela_pagos; CREATE UNIQUE INDEX uq_pasarela_pago_cobro ON dbo.comercio_pasarela_pagos(id_cobro) WHERE id_cobro IS NOT NULL AND estado='REVIEW';",
+            "literal_corchetes"=>"ALTER TABLE dbo.comercio_pasarela_cobros DROP CONSTRAINT ck_pasarela_cobro_ref; ALTER TABLE dbo.comercio_pasarela_cobros WITH CHECK ADD CONSTRAINT ck_pasarela_cobro_ref CHECK(DATALENGTH(referencia_qr)=17 AND LEFT(referencia_qr,1)='C' AND referencia_qr COLLATE Latin1_General_100_BIN2 NOT LIKE '%^0-9A-OQ-Z%');",
+            "literal_espacios"=>"ALTER TABLE dbo.comercio_pasarela_cobros DROP CONSTRAINT ck_pasarela_cobro_estado; ALTER TABLE dbo.comercio_pasarela_cobros WITH CHECK ADD CONSTRAINT ck_pasarela_cobro_estado CHECK(estado IN ('C REATING','PENDING','PAID','EXPIRED','CANCELLED','REVIEW','GENERATION_UNCERTAIN'));",
             _=>"ALTER TABLE dbo.comercio_pasarela_cobros DROP CONSTRAINT ck_pasarela_cobro_monto; ALTER TABLE dbo.comercio_pasarela_cobros WITH CHECK ADD CONSTRAINT ck_pasarela_cobro_monto CHECK(monto>=0 AND moneda='COP');"
         };
         try

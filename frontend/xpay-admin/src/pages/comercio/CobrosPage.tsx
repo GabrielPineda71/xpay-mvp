@@ -24,7 +24,7 @@ function CobrosSesion({ user }: { user: AuthUser }) {
   const [sede, setSede] = useState('');
   const [filtros, setFiltros] = useState<FiltrosCobros>({ pagina: 1, tamano: 12, desde, hasta });
   const [detalle, setDetalle] = useState<{ actor: string; id: string } | null>(null);
-  const cobros = useConsultaPasarela(`${actor}:cobros:${JSON.stringify(filtros)}`, () => listarCobros(filtros), { enabled: !!user });
+  const cobros = useConsultaPasarela(`${actor}:cobros:${JSON.stringify(filtros)}`, () => listarCobros(filtros), { enabled: !!user, poll: true });
   const sedes = useConsultaPasarela(`${actor}:filtro-sedes`, listarEstablecimientos, { enabled: !!cobros.data });
   function filtrar(e: FormEvent) {
     e.preventDefault();

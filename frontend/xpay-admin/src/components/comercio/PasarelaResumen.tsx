@@ -10,12 +10,12 @@ interface ResumenXpay { saldoDisponible: number; totalVentas: number; valorTotal
 export function PasarelaResumen({ filtros = {}, compacto = false }: { filtros?: FiltrosCobros; compacto?: boolean }) {
   const { user } = useAuth();
   const actor = `${user?.idUsuario}:${user?.idPersona}`;
-  const banco = useConsultaPasarela(`${actor}:resumen:${JSON.stringify(filtros)}`, () => resumenCobros(filtros), { enabled: !!user });
+  const banco = useConsultaPasarela(`${actor}:resumen:${JSON.stringify(filtros)}`, () => resumenCobros(filtros), { enabled: !!user, poll: true });
   const xpay = useConsultaPasarela(`${actor}:resumen-xpay`, async () => {
     const r = await get<{ success: boolean; data: ResumenXpay }>('/api/comercio/dashboard');
     if (!r.success || !r.data) throw new Error('No pudimos consultar el saldo del comercio.');
     return r.data;
-  }, { enabled: !!user && !compacto });
+  }, { enabled: !!user && !compacto, poll: true });
   return <section className="pasarela" aria-label="Resumen de cobros bancarios">
     {compacto && <div className="pasarela-panel"><h2>Cobros desde bancos</h2><p>Crea un QR para cada pedido o usa el QR fijo del mostrador.</p>
       <div className="pasarela-actions"><Link className="pasarela-btn" to="/comercio/cobrar">Cobrar con QR</Link><Link className="pasarela-btn pasarela-btn--secondary" to="/comercio/cobros">Ver cobros</Link></div>

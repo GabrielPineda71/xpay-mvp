@@ -38,7 +38,7 @@ CREATE TABLE dbo.comercio_pasarela_cobros (
     passport_customer_id VARCHAR(36) NOT NULL,
     passport_key_id VARCHAR(36) NOT NULL,
     passport_qr_id VARCHAR(128) NULL,
-    qr_data NVARCHAR(8192) NULL,
+    qr_data NVARCHAR(MAX) NULL,
     motivo VARCHAR(64) NULL,
     id_pago BIGINT NULL,
     creado_utc DATETIME2(7) NOT NULL,
@@ -63,7 +63,7 @@ CREATE TABLE dbo.comercio_pasarela_qrs_fijos (
     passport_customer_id VARCHAR(36) NOT NULL,
     passport_key_id VARCHAR(36) NOT NULL,
     passport_qr_id VARCHAR(128) NULL,
-    qr_data NVARCHAR(8192) NULL,
+    qr_data NVARCHAR(MAX) NULL,
     motivo VARCHAR(64) NULL,
     creado_utc DATETIME2(7) NOT NULL,
     actualizado_utc DATETIME2(7) NOT NULL,
@@ -138,6 +138,8 @@ ALTER TABLE dbo.comercio_pasarela_pagos WITH CHECK ADD CONSTRAINT ck_pasarela_pa
 ALTER TABLE dbo.comercio_pasarela_pagos WITH CHECK ADD CONSTRAINT ck_pasarela_pago_proof CHECK(fuente IN ('CONSULTA_PASSPORT','WEBHOOK_FIRMADO') AND (fuente<>'WEBHOOK_FIRMADO' OR id_evento_firmado IS NOT NULL));
 ALTER TABLE dbo.comercio_pasarela_pagos WITH CHECK ADD CONSTRAINT ck_pasarela_pago_ledger CHECK((estado='PAID' AND id_transaccion_ledger IS NOT NULL AND moneda='COP' AND fondos_recibidos_cop=1) OR (estado='REVIEW' AND id_transaccion_ledger IS NULL));
 ALTER TABLE dbo.passport_inbound_asignaciones WITH CHECK ADD CONSTRAINT ck_passport_inbound_owner CHECK(producto IN ('WALLET_PERSONA','LIBRANZA','PASARELA_COBRO','PASARELA_FIJO') AND id_recurso>0);
+ALTER TABLE dbo.comercio_pasarela_cobros WITH CHECK ADD CONSTRAINT ck_pasarela_cobro_qr_largo CHECK(qr_data IS NULL OR DATALENGTH(qr_data)<=16384);
+ALTER TABLE dbo.comercio_pasarela_qrs_fijos WITH CHECK ADD CONSTRAINT ck_pasarela_fijo_qr_largo CHECK(qr_data IS NULL OR DATALENGTH(qr_data)<=16384);
 CREATE TABLE dbo.comercio_pasarela_qr_recuperaciones(
  id_recuperacion BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT pk_pasarela_qr_recuperaciones PRIMARY KEY,
  id_cobro BIGINT NULL,id_qr_fijo BIGINT NULL,pagina INT NOT NULL,snapshot VARCHAR(64) NULL,
@@ -182,7 +184,7 @@ IF (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID('dbo.comercio_pas
 ('passport_customer_id','varchar',36,0,0),
 ('passport_key_id','varchar',36,0,0),
 ('passport_qr_id','varchar',128,1,0),
-('qr_data','nvarchar',16384,1,0),
+('qr_data','nvarchar',-1,1,0),
 ('motivo','varchar',64,1,0),
 ('id_pago','bigint',8,1,0),
 ('creado_utc','datetime2',8,0,0),
@@ -207,7 +209,7 @@ IF (SELECT COUNT(*) FROM sys.columns WHERE object_id=OBJECT_ID('dbo.comercio_pas
 ('passport_customer_id','varchar',36,0,0),
 ('passport_key_id','varchar',36,0,0),
 ('passport_qr_id','varchar',128,1,0),
-('qr_data','nvarchar',16384,1,0),
+('qr_data','nvarchar',-1,1,0),
 ('motivo','varchar',64,1,0),
 ('creado_utc','datetime2',8,0,0),
 ('actualizado_utc','datetime2',8,0,0)
@@ -328,17 +330,6 @@ IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys f JOIN sys.foreign_key_columns k ON
 IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys f JOIN sys.foreign_key_columns k ON k.constraint_object_id=f.object_id JOIN sys.columns c ON c.object_id=k.parent_object_id AND c.column_id=k.parent_column_id JOIN sys.columns r ON r.object_id=k.referenced_object_id AND r.column_id=k.referenced_column_id WHERE f.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND f.referenced_object_id=OBJECT_ID('dbo.ledger_transacciones') AND f.name='fk_pasarela_12' AND c.name='id_transaccion_ledger' AND r.name='id_transaccion_ledger' AND f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0 AND f.delete_referential_action=0 AND f.update_referential_action=0 AND (SELECT COUNT(*) FROM sys.foreign_key_columns z WHERE z.constraint_object_id=f.object_id)=1) THROW 51063,'Pasarela: relacion incompatible fk_pasarela_12.',1;
 IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys f JOIN sys.foreign_key_columns k ON k.constraint_object_id=f.object_id JOIN sys.columns c ON c.object_id=k.parent_object_id AND c.column_id=k.parent_column_id JOIN sys.columns r ON r.object_id=k.referenced_object_id AND r.column_id=k.referenced_column_id WHERE f.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND f.referenced_object_id=OBJECT_ID('dbo.passport_webhook_events') AND f.name='fk_pasarela_13' AND c.name='id_evento_firmado' AND r.name='id_event' AND f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0 AND f.delete_referential_action=0 AND f.update_referential_action=0 AND (SELECT COUNT(*) FROM sys.foreign_key_columns z WHERE z.constraint_object_id=f.object_id)=1) THROW 51063,'Pasarela: relacion incompatible fk_pasarela_13.',1;
 IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys f JOIN sys.foreign_key_columns k ON k.constraint_object_id=f.object_id JOIN sys.columns c ON c.object_id=k.parent_object_id AND c.column_id=k.parent_column_id JOIN sys.columns r ON r.object_id=k.referenced_object_id AND r.column_id=k.referenced_column_id WHERE f.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND f.referenced_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND f.name='fk_pasarela_14' AND c.name='id_pago' AND r.name='id_pago' AND f.is_disabled=0 AND f.is_not_trusted=0 AND f.is_not_for_replication=0 AND f.delete_referential_action=0 AND f.update_referential_action=0 AND (SELECT COUNT(*) FROM sys.foreign_key_columns z WHERE z.constraint_object_id=f.object_id)=1) THROW 51063,'Pasarela: relacion incompatible fk_pasarela_14.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND c.name='ck_pasarela_cobro_estado' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ESTADOIN''CREATING'',''PENDING'',''PAID'',''EXPIRED'',''CANCELLED'',''REVIEW'',''GENERATION_UNCERTAIN''') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_cobro_estado.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND c.name='ck_pasarela_cobro_monto' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='MONTO>0ANDMONEDA=''COP''') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_cobro_monto.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND c.name='ck_pasarela_cobro_ref' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='DATALENGTHREFERENCIA_QR=17ANDLEFTREFERENCIA_QR,1=''C''ANDREFERENCIA_QRCOLLATELATIN1_GENERAL_100_BIN2NOTLIKE''%^0-9A-OQ-Z%''') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_cobro_ref.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND c.name='ck_pasarela_cobro_pagado' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ESTADO<>''PAID''ORID_PAGOISNOTNULL') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_cobro_pagado.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_qrs_fijos') AND c.name='ck_pasarela_fijo_estado' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ESTADOIN''CREATING'',''ACTIVE'',''CANCELLED'',''REVIEW'',''GENERATION_UNCERTAIN''') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_fijo_estado.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_qrs_fijos') AND c.name='ck_pasarela_fijo_ref' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='DATALENGTHREFERENCIA_QR=17ANDLEFTREFERENCIA_QR,1=''F''ANDREFERENCIA_QRCOLLATELATIN1_GENERAL_100_BIN2NOTLIKE''%^0-9A-OQ-Z%''') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_fijo_ref.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND c.name='ck_pasarela_pago_owner' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ID_COBROISNOTNULLANDID_QR_FIJOISNULLORID_COBROISNULLANDID_QR_FIJOISNOTNULL') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_pago_owner.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND c.name='ck_pasarela_pago_estado' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ESTADOIN''PAID'',''REVIEW''ANDMONTO>0') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_pago_estado.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND c.name='ck_pasarela_pago_proof' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='FUENTEIN''CONSULTA_PASSPORT'',''WEBHOOK_FIRMADO''ANDFUENTE<>''WEBHOOK_FIRMADO''ORID_EVENTO_FIRMADOISNOTNULL') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_pago_proof.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.comercio_pasarela_pagos') AND c.name='ck_pasarela_pago_ledger' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='ESTADO=''PAID''ANDID_TRANSACCION_LEDGERISNOTNULLANDMONEDA=''COP''ANDFONDOS_RECIBIDOS_COP=1ORESTADO=''REVIEW''ANDID_TRANSACCION_LEDGERISNULL') THROW 51063,'Pasarela: restriccion incompatible ck_pasarela_pago_ledger.',1;
-IF NOT EXISTS(SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id=OBJECT_ID('dbo.passport_inbound_asignaciones') AND c.name='ck_passport_inbound_owner' AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0 AND UPPER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(c.definition,' ',''),'[',''),']',''),'(',''),')',''),CHAR(9),''),CHAR(13),''),CHAR(10),''))='PRODUCTOIN''WALLET_PERSONA'',''LIBRANZA'',''PASARELA_COBRO'',''PASARELA_FIJO''ANDID_RECURSO>0') THROW 51063,'Pasarela: restriccion incompatible ck_passport_inbound_owner.',1;
 
 IF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('dbo.comercio_pasarela_cobros') AND name='referencia_pedido' AND collation_name='Latin1_General_100_BIN2')
  THROW 51063,'Pasarela: identidad de pedido incompatible.',1;
@@ -347,5 +338,54 @@ IF NOT EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=OBJECT_ID('dbo.comer
  AND(SELECT STRING_AGG(CONVERT(NVARCHAR(MAX),c.name),',') WITHIN GROUP(ORDER BY k.key_ordinal) FROM sys.index_columns k JOIN sys.columns c ON c.object_id=k.object_id AND c.column_id=k.column_id WHERE k.object_id=i.object_id AND k.index_id=i.index_id AND k.is_included_column=0)='id_integracion,referencia_pedido'
  AND NOT EXISTS(SELECT 1 FROM sys.index_columns k WHERE k.object_id=i.object_id AND k.index_id=i.index_id AND k.is_included_column=1))
  THROW 51063,'Pasarela: falta identidad unica de pedido API.',1;
+
+-- Compile each expected CHECK on an EMPTY local copy of its exact table.
+-- The same engine expands IN/BETWEEN and preserves identical types/collation.
+-- Compare exact binary definitions: never alter brackets, grouping or literals.
+DECLARE @expected_table SYSNAME,@expected_name SYSNAME,@expected_expression NVARCHAR(MAX),
+ @compiled_expected NVARCHAR(MAX),@actual_definition NVARCHAR(MAX),
+ @check_ddl NVARCHAR(MAX),@check_error NVARCHAR(2048);
+DECLARE pasarela_checks CURSOR LOCAL FAST_FORWARD FOR
+ SELECT tabla,nombre,expresion FROM(VALUES
+(N'comercio_pasarela_cobros',N'ck_pasarela_cobro_estado',N'estado IN (''CREATING'',''PENDING'',''PAID'',''EXPIRED'',''CANCELLED'',''REVIEW'',''GENERATION_UNCERTAIN'')'),
+(N'comercio_pasarela_cobros',N'ck_pasarela_cobro_monto',N'monto>0 AND moneda=''COP'''),
+(N'comercio_pasarela_cobros',N'ck_pasarela_cobro_ref',N'DATALENGTH(referencia_qr)=17 AND LEFT(referencia_qr,1)=''C'' AND referencia_qr COLLATE Latin1_General_100_BIN2 NOT LIKE ''%[^0-9A-OQ-Z]%'''),
+(N'comercio_pasarela_cobros',N'ck_pasarela_cobro_pagado',N'estado<>''PAID'' OR id_pago IS NOT NULL'),
+(N'comercio_pasarela_qrs_fijos',N'ck_pasarela_fijo_estado',N'estado IN (''CREATING'',''ACTIVE'',''CANCELLED'',''REVIEW'',''GENERATION_UNCERTAIN'')'),
+(N'comercio_pasarela_qrs_fijos',N'ck_pasarela_fijo_ref',N'DATALENGTH(referencia_qr)=17 AND LEFT(referencia_qr,1)=''F'' AND referencia_qr COLLATE Latin1_General_100_BIN2 NOT LIKE ''%[^0-9A-OQ-Z]%'''),
+(N'comercio_pasarela_pagos',N'ck_pasarela_pago_owner',N'(id_cobro IS NOT NULL AND id_qr_fijo IS NULL) OR (id_cobro IS NULL AND id_qr_fijo IS NOT NULL)'),
+(N'comercio_pasarela_pagos',N'ck_pasarela_pago_estado',N'estado IN (''PAID'',''REVIEW'') AND monto>0'),
+(N'comercio_pasarela_pagos',N'ck_pasarela_pago_proof',N'fuente IN (''CONSULTA_PASSPORT'',''WEBHOOK_FIRMADO'') AND (fuente<>''WEBHOOK_FIRMADO'' OR id_evento_firmado IS NOT NULL)'),
+(N'comercio_pasarela_pagos',N'ck_pasarela_pago_ledger',N'(estado=''PAID'' AND id_transaccion_ledger IS NOT NULL AND moneda=''COP'' AND fondos_recibidos_cop=1) OR (estado=''REVIEW'' AND id_transaccion_ledger IS NULL)'),
+(N'passport_inbound_asignaciones',N'ck_passport_inbound_owner',N'producto IN (''WALLET_PERSONA'',''LIBRANZA'',''PASARELA_COBRO'',''PASARELA_FIJO'') AND id_recurso>0'),
+(N'comercio_pasarela_cobros',N'ck_pasarela_cobro_qr_largo',N'qr_data IS NULL OR DATALENGTH(qr_data)<=16384'),
+(N'comercio_pasarela_qrs_fijos',N'ck_pasarela_fijo_qr_largo',N'qr_data IS NULL OR DATALENGTH(qr_data)<=16384'),
+(N'comercio_pasarela_qr_recuperaciones',N'ck_pasarela_recuperacion_owner',N'(id_cobro IS NOT NULL AND id_qr_fijo IS NULL) OR(id_cobro IS NULL AND id_qr_fijo IS NOT NULL)'),
+(N'comercio_pasarela_qr_recuperaciones',N'ck_pasarela_recuperacion_cursor',N'pagina BETWEEN 1 AND 50 AND coincidencias BETWEEN 0 AND 2 AND recorridos_vacios BETWEEN 0 AND 3 AND estado IN(''PENDING'',''READY'',''COMPLETE'',''REVIEW'')')
+ )expected(tabla,nombre,expresion);
+OPEN pasarela_checks;
+FETCH NEXT FROM pasarela_checks INTO @expected_table,@expected_name,@expected_expression;
+WHILE @@FETCH_STATUS=0
+BEGIN
+ -- The temp table is created, inspected and dropped in the SAME dynamic scope.
+ -- No constraint name is supplied: concurrent sessions cannot collide in tempdb.
+ SET @check_ddl=N'SELECT TOP(0) * INTO #xpay_pasarela_check_063 FROM dbo.'+QUOTENAME(@expected_table)+N';'
+  +N'ALTER TABLE #xpay_pasarela_check_063 ADD CHECK('+@expected_expression+N');'
+  +N'SELECT @definition_out=definition FROM tempdb.sys.check_constraints WHERE parent_object_id=OBJECT_ID(''tempdb..#xpay_pasarela_check_063'');'
+  +N'DROP TABLE #xpay_pasarela_check_063;';
+ SET @compiled_expected=NULL;SET @actual_definition=NULL;
+ EXEC sys.sp_executesql @check_ddl,N'@definition_out NVARCHAR(MAX) OUTPUT',@definition_out=@compiled_expected OUTPUT;
+ SELECT @actual_definition=c.definition FROM sys.check_constraints c
+ WHERE c.parent_object_id=OBJECT_ID(N'dbo.'+QUOTENAME(@expected_table)) AND c.name=@expected_name
+  AND c.is_disabled=0 AND c.is_not_trusted=0 AND c.is_not_for_replication=0;
+ IF @compiled_expected IS NULL OR @actual_definition IS NULL OR
+  CONVERT(VARBINARY(MAX),@compiled_expected)<>CONVERT(VARBINARY(MAX),@actual_definition)
+ BEGIN
+  SET @check_error=N'Pasarela: restriccion incompatible '+@expected_name+N'.';
+  THROW 51063,@check_error,1;
+ END;
+ FETCH NEXT FROM pasarela_checks INTO @expected_table,@expected_name,@expected_expression;
+END;
+CLOSE pasarela_checks;DEALLOCATE pasarela_checks;
 COMMIT TRANSACTION;
 GO

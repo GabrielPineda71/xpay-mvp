@@ -60,7 +60,7 @@ public partial class XpayDbContext
             e.Property(x => x.PassportCustomerId).HasColumnName("passport_customer_id").HasMaxLength(36).IsUnicode(false);
             e.Property(x => x.PassportKeyId).HasColumnName("passport_key_id").HasMaxLength(36).IsUnicode(false);
             e.Property(x => x.PassportQrId).HasColumnName("passport_qr_id").HasMaxLength(128).IsUnicode(false);
-            e.Property(x => x.QrData).HasColumnName("qr_data").HasMaxLength(8192);
+            e.Property(x => x.QrData).HasColumnName("qr_data").HasColumnType("nvarchar(max)").HasMaxLength(8192);
             e.Property(x => x.Motivo).HasColumnName("motivo").HasMaxLength(64).IsUnicode(false);
             e.Property(x => x.IdPago).HasColumnName("id_pago");
             e.Property(x => x.CreadoUtc).HasColumnName("creado_utc");
@@ -95,7 +95,7 @@ public partial class XpayDbContext
             e.Property(x => x.PassportCustomerId).HasColumnName("passport_customer_id").HasMaxLength(36).IsUnicode(false);
             e.Property(x => x.PassportKeyId).HasColumnName("passport_key_id").HasMaxLength(36).IsUnicode(false);
             e.Property(x => x.PassportQrId).HasColumnName("passport_qr_id").HasMaxLength(128).IsUnicode(false);
-            e.Property(x => x.QrData).HasColumnName("qr_data").HasMaxLength(8192);
+            e.Property(x => x.QrData).HasColumnName("qr_data").HasColumnType("nvarchar(max)").HasMaxLength(8192);
             e.Property(x => x.Motivo).HasColumnName("motivo").HasMaxLength(64).IsUnicode(false);
             e.Property(x => x.CreadoUtc).HasColumnName("creado_utc");
             e.Property(x => x.ActualizadoUtc).HasColumnName("actualizado_utc");
