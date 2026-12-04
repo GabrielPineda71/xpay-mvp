@@ -175,6 +175,9 @@ export function Layout() {
           {view === 'comercio' && (
             <>
               <Link to="/mi-comercio">Mi Comercio</Link>
+              <Link to="/comercio/cobrar">Cobrar con QR</Link>
+              <Link to="/comercio/cobros">Mis cobros</Link>
+              {comercioScope?.rolComercio === 'ADMIN_COMERCIO' && <Link to="/comercio/integraciones">Integraciones</Link>}
               {comercioScope && ['CAJERO', 'ADMIN_SEDE_COMERCIO'].includes(comercioScope.rolComercio) && (
                 <Link to="/comercio/mi-caja">Mi Caja</Link>
               )}

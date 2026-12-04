@@ -706,6 +706,7 @@ public sealed class WalletRecargaBrebSqlTests
     private static async Task LimpiarAsync(string cs, Creados creados)
     {
         await using var db = Contexto(cs);
+        await SyntheticInboundClaimCleanup.EliminarAsync(db,creados.Pagos,creados.Wallets);
         var asientos = await db.WalletRecargasBreb.Where(r => creados.Wallets.Contains(r.IdWallet))
             .Select(r => r.IdTransaccionLedger).ToListAsync();
         await db.WalletMovimientos.Where(m => creados.Wallets.Contains(m.IdWallet)).ExecuteDeleteAsync();

@@ -1,0 +1,9 @@
+{
+  "name": "@xpay/checkout-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "exports": { ".": { "types": "./index.d.ts", "import": "./index.js" } },
+  "scripts": { "test": "node --test test/*.test.js" }
+}

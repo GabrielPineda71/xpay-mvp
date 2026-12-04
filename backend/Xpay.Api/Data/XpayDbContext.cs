@@ -4,7 +4,7 @@ using Xpay.Api.Models;
 
 namespace Xpay.Api.Data;
 
-public class XpayDbContext : DbContext
+public partial class XpayDbContext : DbContext
 {
     public XpayDbContext(DbContextOptions<XpayDbContext> options) : base(options) { }
 
@@ -116,6 +116,8 @@ public class XpayDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        ConfigurarPasarela(modelBuilder);
+        ConfigurarPasarelaIntegraciones(modelBuilder);
         modelBuilder.Entity<WalletPreparacion>(e =>
         {
             e.ToTable("wallet_preparaciones"); e.HasKey(x => x.IdUsuario);
@@ -232,6 +234,8 @@ public class XpayDbContext : DbContext
         modelBuilder.Entity<ContactoCodigoVerificacion>(e => { e.ToTable("contacto_codigos_verificacion"); e.HasKey(x => x.IdCodigo); MapContactoCodigo(e); });
         modelBuilder.Entity<UsuarioConsentimientoComunicacion>(e => { e.ToTable("usuario_consentimientos_comunicacion"); e.HasKey(x => x.IdConsentimiento); MapConsentimientoComunicacion(e); });
     }
+
+    partial void ConfigurarPasarelaIntegraciones(ModelBuilder modelBuilder);
 
     private static void MapWalletRecargaBrebQr(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<WalletRecargaBrebQr> e)
     {

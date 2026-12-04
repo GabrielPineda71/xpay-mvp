@@ -28,7 +28,7 @@ public class ErrorHandlingMiddleware
             _logger.LogError(ex,
                 "Unhandled exception | correlationId={CorrelationId} | path={Path} | method={Method}",
                 correlationId,
-                context.Request.Path.Value,
+                Xpay.Api.Common.RequestPathPrivacy.ForLogging(context.Request.Path),
                 context.Request.Method);
 
             if (context.Response.HasStarted)

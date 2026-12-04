@@ -25,6 +25,7 @@ public static class WalletRecargaBrebInboxMapping
             e.Property(x=>x.IdWallet).HasColumnName("id_wallet");e.Property(x=>x.IdRecarga).HasColumnName("id_recarga");
             e.Property(x=>x.IdEventoFirmado).HasColumnName("id_evento_firmado");
             e.Property(x=>x.FechaCreacion).HasColumnName("fecha_creacion");e.Property(x=>x.FechaUltimaConsulta).HasColumnName("fecha_ultima_consulta");e.Property(x=>x.FechaActualizacion).HasColumnName("fecha_actualizacion");
+            e.Property(x=>x.FechaLiquidacionPassport).HasColumnName("fecha_liquidacion_passport");
             e.Property(x=>x.FechaUltimoIntento).HasColumnName("fecha_ultimo_intento");
             e.Property(x=>x.IdUsuarioAsignado).HasColumnName("id_usuario_asignado");e.Property(x=>x.AsignadoPor).HasColumnName("asignado_por");e.Property(x=>x.ReferenciaSoporte).HasColumnName("referencia_soporte").HasMaxLength(200);
             e.HasIndex(x=>x.PassportPaymentId).IsUnique().HasDatabaseName("uq_wrbi_pago");

@@ -20,6 +20,7 @@ public sealed class WalletRecargaBrebInbox
     public long? IdEventoFirmado { get; set; }
     public DateTime FechaCreacion { get; set; }
     public DateTime? FechaUltimaConsulta { get; set; }
+    public DateTime? FechaLiquidacionPassport { get; set; }
     public DateTime? FechaUltimoIntento { get; set; }
     public DateTime FechaActualizacion { get; set; }
     public long? IdUsuarioAsignado { get; set; }

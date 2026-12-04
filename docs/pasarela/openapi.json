@@ -1,0 +1,381 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "XPAY — Checkout bancario universal",
+    "version": "0.1.0",
+    "description": "API servidor a servidor y checkout alojado, sin cuenta XPAY para el comprador. La habilitación comercial es independiente del despliegue. React u otro frontend abre el enlace que obtiene su propio backend."
+  },
+  "servers": [
+    {
+      "url": "https://api-qa.xpaycol.com",
+      "description": "QA; no mezclar credenciales de ambientes."
+    },
+    {
+      "url": "https://xpay-api-prod.azurewebsites.net",
+      "description": "Producción; requiere habilitación explícita."
+    }
+  ],
+  "security": [
+    {
+      "ServerIntegrationKey": []
+    }
+  ],
+  "paths": {
+    "/api/pasarela/v1/cobros": {
+      "post": {
+        "operationId": "createPayment",
+        "summary": "Crear o recuperar un cobro usando el mismo intento durable",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "UUID guardado por la tienda ANTES de enviar el POST. Nunca se cambia por un timeout."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrearCobro"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "description": "Solicitud inválida; corregir explícitamente, no cambiar el intento incierto."
+          },
+          "401": {
+            "description": "Credencial inválida, revocada o actor no autorizado."
+          },
+          "403": {
+            "description": "La sede no pertenece a la integración."
+          },
+          "404": {
+            "description": "No hay resultado visible con ese identificador. No autoriza un cobro nuevo."
+          },
+          "409": {
+            "description": "Conflicto del intento, de sus datos o de otra intención con la misma referencia de pedido en esta integración. No se crea otro QR."
+          },
+          "503": {
+            "description": "Servicio no disponible o resultado todavía sin confirmar; recuperar el mismo intento."
+          },
+          "200": {
+            "description": "Resultado persistente del intento. Sólo PAID con recibo PAID confirma el abono.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resultado"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pasarela/v1/cobros/intentos/{key}": {
+      "get": {
+        "operationId": "recoverIntent",
+        "summary": "Recuperar el resultado sin reenviar la creación",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "Solicitud inválida; corregir explícitamente, no cambiar el intento incierto."
+          },
+          "401": {
+            "description": "Credencial inválida, revocada o actor no autorizado."
+          },
+          "403": {
+            "description": "La sede no pertenece a la integración."
+          },
+          "404": {
+            "description": "No hay resultado visible con ese identificador. No autoriza un cobro nuevo."
+          },
+          "409": {
+            "description": "Conflicto del intento o de sus datos."
+          },
+          "503": {
+            "description": "Servicio no disponible o resultado todavía sin confirmar; recuperar el mismo intento."
+          },
+          "200": {
+            "description": "Resultado persistente del intento. Sólo PAID con recibo PAID confirma el abono.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resultado"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pasarela/v1/cobros/{id}": {
+      "get": {
+        "operationId": "getPayment",
+        "summary": "Consultar sólo un cobro de la integración autenticada",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "Solicitud inválida; corregir explícitamente, no cambiar el intento incierto."
+          },
+          "401": {
+            "description": "Credencial inválida, revocada o actor no autorizado."
+          },
+          "403": {
+            "description": "La sede no pertenece a la integración."
+          },
+          "404": {
+            "description": "No hay resultado visible con ese identificador. No autoriza un cobro nuevo."
+          },
+          "409": {
+            "description": "Conflicto del intento o de sus datos."
+          },
+          "503": {
+            "description": "Servicio no disponible o resultado todavía sin confirmar; recuperar el mismo intento."
+          },
+          "200": {
+            "description": "Resultado persistente del intento. Sólo PAID con recibo PAID confirma el abono.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Resultado"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ServerIntegrationKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-XPAY-Api-Key",
+        "description": "Secreto exclusivo del servidor del comercio. Nunca enviarlo al navegador."
+      }
+    },
+    "schemas": {
+      "Cobro": {
+        "type": "object",
+        "required": [
+          "idPublico",
+          "referenciaPedido",
+          "monto",
+          "moneda",
+          "estado",
+          "checkoutUrl",
+          "venceUtc"
+        ],
+        "properties": {
+          "idPublico": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "referenciaPedido": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "monto": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "multipleOf": 0.01,
+            "description": "Importe final COP, sujeto a los límites del servicio y el comercio."
+          },
+          "moneda": {
+            "const": "COP"
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "CREATING",
+              "PENDING",
+              "PAID",
+              "EXPIRED",
+              "CANCELLED",
+              "REVIEW",
+              "GENERATION_UNCERTAIN"
+            ]
+          },
+          "checkoutUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "qrData": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "venceUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pago": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pago"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "CrearCobro": {
+        "type": "object",
+        "required": [
+          "monto",
+          "referenciaPedido"
+        ],
+        "properties": {
+          "monto": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "multipleOf": 0.01,
+            "description": "Importe final COP, sujeto a los límites del servicio y el comercio."
+          },
+          "referenciaPedido": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "descripcion": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "compradorNombre": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "Dato reportado por la tienda, no identidad verificada del pagador bancario."
+          },
+          "compradorEmail": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          },
+          "retornoUrl": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 1000,
+            "description": "HTTPS del origen y ruta base registrados; puede contener parámetros/ruta SPA. Nunca confirma el pago."
+          },
+          "moneda": {
+            "type": "string",
+            "const": "COP",
+            "default": "COP"
+          }
+        }
+      },
+      "Resultado": {
+        "type": "object",
+        "required": [
+          "success",
+          "data"
+        ],
+        "properties": {
+          "success": {
+            "const": true
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "idIntegracion",
+              "idComercio",
+              "tiendaOrigen",
+              "cobro"
+            ],
+            "properties": {
+              "idIntegracion": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "idComercio": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "tiendaOrigen": {
+                "type": "string",
+                "format": "uri"
+              },
+              "cobro": {
+                "$ref": "#/components/schemas/Cobro"
+              }
+            }
+          }
+        }
+      },
+      "Pago": {
+        "type": "object",
+        "required": [
+          "idPublico",
+          "estado",
+          "monto",
+          "moneda"
+        ],
+        "properties": {
+          "idPublico": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "PAID",
+              "REVIEW"
+            ]
+          },
+          "monto": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "multipleOf": 0.01,
+            "description": "Importe final COP, sujeto a los límites del servicio y el comercio."
+          },
+          "moneda": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 3,
+            "description": "Moneda de la evidencia recibida. Para confirmar el pedido debe ser COP y estado PAID."
+          },
+          "fecha": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      }
+    }
+  },
+  "externalDocs": {
+    "description": "Flujo de integración, firmas, acuses, ejemplos y límites de interoperabilidad",
+    "url": "https://github.com/GabrielPineda71/xpay-mvp/tree/feat/pasarela-qr-comercios-20261204/integrations/javascript"
+  }
+}

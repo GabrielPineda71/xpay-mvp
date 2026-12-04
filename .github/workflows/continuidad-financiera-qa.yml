@@ -158,6 +158,9 @@ jobs:
           node-version: "20"
       - name: Instalar dependencias
         run: npm ci
+      - name: Probar SDK de checkout independiente del frontend
+        working-directory: integrations/javascript
+        run: node --test test/*.test.js
       - name: Compilar tipos de interfaz
         run: npx tsc --noEmit
       - name: Probar recuperacion y toda la bateria de interfaz
@@ -172,4 +175,61 @@ jobs:
           name: continuidad-qa-frontend-${{ github.sha }}-${{ github.run_attempt }}
           path: frontend/xpay-admin/continuidad-frontend-results.json
           if-no-files-found: warn
+          retention-days: 14
+
+  artifacts-qa:
+    if: github.repository == 'GabrielPineda71/xpay-mvp' && github.ref == 'refs/heads/qa/continuidad-financiera-20261130'
+    needs: [sql-continuidad, frontend-continuidad]
+    name: Artefactos QA del mismo commit validado (sin despliegue)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout del mismo commit QA
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Publicar API Linux para QA
+        run: dotnet publish backend/Xpay.Api/Xpay.Api.csproj -c Release -o qa-package/api
+      - name: Compilar interfaz QA
+        working-directory: frontend/xpay-admin
+        env:
+          VITE_API_BASE_URL: https://api-qa.xpaycol.com
+          VITE_XPAY_ENV: QA
+        run: |
+          npm ci
+          npm run build
+      - name: Empaquetar artefactos QA y fijar su origen
+        env:
+          SOURCE_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == 'refs/heads/qa/continuidad-financiera-20261130' ]]
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_COMMIT" ]]
+          mkdir -p qa-package/artifacts
+          cp frontend/xpay-admin/qa-runtime/server.cjs frontend/xpay-admin/dist/server.cjs
+          cp frontend/xpay-admin/qa-runtime/package.json frontend/xpay-admin/dist/package.json
+          (cd qa-package/api && zip -qr "../artifacts/xpay-api-qa-${SOURCE_COMMIT}.zip" .)
+          (cd frontend/xpay-admin/dist && zip -qr "../../../qa-package/artifacts/xpay-admin-qa-${SOURCE_COMMIT}.zip" .)
+          (cd qa-package/artifacts && sha256sum *.zip > SHA256SUMS)
+          {
+            printf 'SOURCE_COMMIT=%s\n' "$SOURCE_COMMIT"
+            printf 'SOURCE_TREE=%s\n' "$(git rev-parse HEAD^{tree})"
+            printf 'WORKFLOW_RUN=%s\n' "$GITHUB_RUN_ID"
+            printf 'WORKFLOW_ATTEMPT=%s\n' "$GITHUB_RUN_ATTEMPT"
+            printf 'TARGET=QA\nVITE_API_BASE_URL=https://api-qa.xpaycol.com\nVITE_XPAY_ENV=QA\n'
+          } > qa-package/artifacts/BUILD_INFO.txt
+      - name: Conservar artefactos QA sin publicar la aplicación
+        uses: actions/upload-artifact@v4
+        with:
+          name: xpay-pasarela-qa-${{ github.sha }}-${{ github.run_attempt }}
+          path: qa-package/artifacts/*
+          if-no-files-found: error
           retention-days: 14

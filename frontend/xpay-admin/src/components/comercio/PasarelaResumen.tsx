@@ -1,0 +1,37 @@
+import { Link } from 'react-router-dom';
+import { useAuth } from '../../auth/AuthContext.tsx';
+import { get } from '../../api/client.ts';
+import { resumenCobros, type FiltrosCobros } from '../../api/pasarela.ts';
+import { useConsultaPasarela } from '../../hooks/useConsultaPasarela.ts';
+import { fmtMoney } from '../../utils.ts';
+import { ActualizarCobro } from './PasarelaUi.tsx';
+
+interface ResumenXpay { saldoDisponible: number; totalVentas: number; valorTotalVentas: number; }
+export function PasarelaResumen({ filtros = {}, compacto = false }: { filtros?: FiltrosCobros; compacto?: boolean }) {
+  const { user } = useAuth();
+  const actor = `${user?.idUsuario}:${user?.idPersona}`;
+  const banco = useConsultaPasarela(`${actor}:resumen:${JSON.stringify(filtros)}`, () => resumenCobros(filtros), { enabled: !!user });
+  const xpay = useConsultaPasarela(`${actor}:resumen-xpay`, async () => {
+    const r = await get<{ success: boolean; data: ResumenXpay }>('/api/comercio/dashboard');
+    if (!r.success || !r.data) throw new Error('No pudimos consultar el saldo del comercio.');
+    return r.data;
+  }, { enabled: !!user && !compacto });
+  return <section className="pasarela" aria-label="Resumen de cobros bancarios">
+    {compacto && <div className="pasarela-panel"><h2>Cobros desde bancos</h2><p>Crea un QR para cada pedido o usa el QR fijo del mostrador.</p>
+      <div className="pasarela-actions"><Link className="pasarela-btn" to="/comercio/cobrar">Cobrar con QR</Link><Link className="pasarela-btn pasarela-btn--secondary" to="/comercio/cobros">Ver cobros</Link></div>
+      {banco.error && <p className="pasarela-notice" role="status">{banco.error}</p>}
+      {banco.data && <p style={{ marginTop: 14 }}>Cobros bancarios confirmados: <strong>{fmtMoney(banco.data.totalCobros + banco.data.totalQrFijo)}</strong></p>}
+    </div>}
+    {!compacto && <>
+      <div className="pasarela-metrics">
+        <div className="pasarela-metric"><span>Cobros bancarios</span><strong>{banco.data ? fmtMoney(banco.data.totalCobros + banco.data.totalQrFijo) : '—'}</strong><small>Pagos confirmados del periodo</small></div>
+        <div className="pasarela-metric"><span>Ventas XPAY</span><strong>{fmtMoney(xpay.data?.valorTotalVentas)}</strong><small>Ventas registradas en XPAY; no incluye simulaciones</small></div>
+        <div className="pasarela-metric"><span>Saldo disponible</span><strong>{fmtMoney(xpay.data?.saldoDisponible)}</strong><small>Saldo actual de la Wallet del comercio</small></div>
+        <div className="pasarela-metric"><span>Pedidos pendientes</span><strong>{banco.data?.cobrosPendientes ?? '—'}</strong><small>{banco.data?.totalPendiente !== undefined ? fmtMoney(banco.data.totalPendiente) : 'Por confirmar'}</small></div>
+      </div>
+      {!!banco.data?.pagosEnRevision && <p className="pasarela-notice pasarela-notice--warn">Ingresos por revisar: {banco.data.pagosEnRevision} · {fmtMoney(banco.data.fondosEnRevision)}. Se muestran separados del saldo disponible.</p>}
+      <ActualizarCobro loading={banco.loading || xpay.loading} error={banco.error || xpay.error} actualizado={banco.actualizado}
+        onActualizar={() => { banco.refresh(); xpay.refresh(); }} />
+    </>}
+  </section>;
+}
