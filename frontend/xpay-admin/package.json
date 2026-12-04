@@ -29,5 +29,8 @@
     "typescript": "^5.4.5",
     "vite": "^6.4.3",
     "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "dompurify": "3.5.0"
   }
 }

@@ -4,6 +4,7 @@ import { useConsultaPasarela } from '../hooks/useConsultaPasarela.ts';
 import { cobroFinalizado, enlaceHttps } from '../utils/pasarela.ts';
 import { fmtDate, fmtMoney } from '../utils.ts';
 import { ActualizarCobro, EstadoCobro, PasarelaEncabezado, QrBancario } from '../components/comercio/PasarelaUi.tsx';
+import { ambienteXpay } from '../config/ambiente.ts';
 
 export function PasarelaCheckoutPage() {
   const { token = '' } = useParams<{ token: string }>();
@@ -15,6 +16,7 @@ export function PasarelaCheckoutPage() {
   const retorno = confirmado ? enlaceHttps(cobro?.retornoUrl) : null;
   const vigente = cobro?.estado === 'PENDING' && new Date(cobro.venceUtc).getTime() > Date.now();
   return <main className="pasarela pasarela-public">
+    {ambienteXpay() === 'QA' && <p className="pasarela-notice pasarela-notice--warn" role="note">Ambiente de pruebas. No envíes dinero real.</p>}
     <PasarelaEncabezado titulo="Paga desde tu banco" descripcion="No necesitas crear una cuenta XPAY." />
     <section className="pasarela-panel" aria-label="Pago del pedido">
       {cobro ? <>
