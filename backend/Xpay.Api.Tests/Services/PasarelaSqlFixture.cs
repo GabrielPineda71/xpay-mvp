@@ -125,7 +125,8 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
         var fijoIds=await db.PasarelaQrsFijos.Where(x=>x.IdComercio==Comercio).Select(x=>x.IdQrFijo).ToArrayAsync();
         await db.PasarelaQrRecuperaciones.Where(x=>x.IdCobro!=null && cobroIds.Contains(x.IdCobro.Value)
             || x.IdQrFijo!=null && fijoIds.Contains(x.IdQrFijo.Value)).ExecuteDeleteAsync();
-        await db.PasarelaCobros.Where(x=>x.IdComercio==Comercio).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.IdPago,(long?)null));
+        await db.PasarelaCobros.Where(x=>x.IdComercio==Comercio).ExecuteUpdateAsync(s=>s
+            .SetProperty(x=>x.Estado,"REVIEW").SetProperty(x=>x.IdPago,(long?)null));
         await db.PasarelaPagos.Where(x=>x.IdComercio==Comercio).ExecuteDeleteAsync();
         await db.PasarelaCobros.Where(x=>x.IdComercio==Comercio).ExecuteDeleteAsync();
         await db.PasarelaQrsFijos.Where(x=>x.IdComercio==Comercio).ExecuteDeleteAsync();

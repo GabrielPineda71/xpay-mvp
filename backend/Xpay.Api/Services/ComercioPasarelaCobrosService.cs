@@ -183,7 +183,7 @@ public sealed class ComercioPasarelaCobrosService(
         if (row is null) return null;
         var pago = await ObtenerPagoAsync(row.IdPago, ct); var estado = EstadoVisible(row);
         return new(row.IdPublico, row.ComercioNombre, row.ReferenciaPedido, row.Descripcion,
-            row.Monto, row.Moneda, estado, estado == "PENDING" ? row.QrData : null, row.VenceUtc, pago,
+            row.Monto, row.Moneda, estado, estado == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), pago,
             estado == "PAID" ? await RetornoPersistidoValidoAsync(row, ct) : null);
     }
 
@@ -234,12 +234,13 @@ public sealed class ComercioPasarelaCobrosService(
     public async Task<IReadOnlyList<IngresoPasarelaResponse>> IngresosAsync(ComercioScope scope, CancellationToken ct = default)
     {
         scope = await RevalidarAsync(scope, ct);
-        return await (from p in FiltrarPagos(scope)
+        var rows=await (from p in FiltrarPagos(scope)
                       join c in db.PasarelaCobros on p.IdCobro equals c.IdCobro into cs from c in cs.DefaultIfEmpty()
                       join f in db.PasarelaQrsFijos on p.IdQrFijo equals f.IdQrFijo into fs from f in fs.DefaultIfEmpty()
                       orderby p.IdPago descending
                       select new IngresoPasarelaResponse(p.IdPublico, c == null ? null : c.IdPublico,
                           f == null ? null : f.IdPublico, p.Estado, p.Monto, p.Moneda, p.Fecha, p.Motivo)).Take(100).ToListAsync(ct);
+        return rows.Select(x=>x with{Fecha=Utc(x.Fecha)}).ToArray();
     }
 
     public async Task<QrFijoPasarelaResponse> CrearQrFijoAsync(ComercioScope scope, CrearQrFijoPasarelaRequest req,
@@ -425,19 +426,23 @@ public sealed class ComercioPasarelaCobrosService(
     private async Task<CobroPasarelaResponse> RespuestaAsync(PasarelaCobro row, CancellationToken ct) =>
         new(row.IdPublico, row.ReferenciaPedido, row.Descripcion, row.Monto, row.Moneda, EstadoVisible(row),
             CheckoutBase() + "/pagar/" + tokens.Unprotect(row.TokenProtegido),
-            EstadoVisible(row) == "PENDING" ? row.QrData : null, row.VenceUtc, row.CreadoUtc,
+            EstadoVisible(row) == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), Utc(row.CreadoUtc),
             row.CompradorNombre, row.CompradorEmail, await ObtenerPagoAsync(row.IdPago, ct),
             row.IdIntegracion.HasValue ? "API" : "POS",row.IdEstablecimiento,
             await db.ComercioEstablecimientos.AsNoTracking().Where(x=>x.IdEstablecimiento==row.IdEstablecimiento).Select(x=>x.NombreEstablecimiento).SingleOrDefaultAsync(ct));
     private async Task<PagoPasarelaResponse?> ObtenerPagoAsync(long? id, CancellationToken ct)
     {
         if (id is null) return null;
-        return await db.PasarelaPagos.AsNoTracking().Where(x => x.IdPago == id).Select(x => new PagoPasarelaResponse(x.IdPublico,x.Estado,x.Monto,x.Moneda,x.Fecha,x.Motivo)).SingleOrDefaultAsync(ct);
+        var payment=await db.PasarelaPagos.AsNoTracking().Where(x => x.IdPago == id).Select(x => new PagoPasarelaResponse(x.IdPublico,x.Estado,x.Monto,x.Moneda,x.Fecha,x.Motivo)).SingleOrDefaultAsync(ct);
+        return payment is null?null:payment with{Fecha=Utc(payment.Fecha)};
     }
     internal static string EstadoVisible(PasarelaCobro row) => row.Estado is "PENDING" or "CREATING" or "GENERATION_UNCERTAIN"
         && row.VenceUtc <= DateTime.UtcNow ? "EXPIRED" : row.Estado;
     private static QrFijoPasarelaResponse FijoResponse(PasarelaQrFijo row) => new(row.IdPublico,row.Nombre,row.Estado,
-        row.Estado == "ACTIVE" ? row.QrData : null,row.IdEstablecimiento,row.CreadoUtc);
+        row.Estado == "ACTIVE" ? row.QrData : null,row.IdEstablecimiento,Utc(row.CreadoUtc));
+    // SQL datetime2 stores UTC ticks without a timezone suffix. Mark the
+    // outgoing value only; never shift stored ticks or Colombia cutoff dates.
+    private static DateTime Utc(DateTime value)=>DateTime.SpecifyKind(value,DateTimeKind.Utc);
     internal static CrearCobroPasarelaRequest Normalizar(CrearCobroPasarelaRequest req)
     {
         if(req.Moneda!="COP")throw new ArgumentException("Los cobros deben realizarse en COP.");
