@@ -20,6 +20,22 @@ public class EndpointsAnonimosTests
         "GET api/diagnostics/ready",
         "GET api/usuarios/registro/configuracion",
         "GET api/version",
+        // Public checkout is a read-only 256-bit capability. The three v1
+        // operations authenticate a server API key and recheck its DB scope;
+        // none accepts a browser callback as proof or exposes a payment setter.
+        "GET api/pasarela/publico/{token}",
+        "POST api/pasarela/v1/cobros",
+        "GET api/pasarela/v1/cobros/intentos/{key:guid}",
+        "GET api/pasarela/v1/cobros/{id:guid}",
+        // QA-only demo merchant: hard domain/environment/SQL/Sandbox gates; fixed 5000 COP
+        // with CSRF/session quota. Callback requires HMAC plus authenticated PAID lookup.
+        "GET qa-demo-tienda",
+        "GET qa-demo-tienda/pedido/{token}",
+        "GET qa-demo-tienda/assets/{name}",
+        "POST qa-demo-tienda/api/pedidos",
+        "GET qa-demo-tienda/api/intentos/{intento:guid}",
+        "GET qa-demo-tienda/api/pedidos/{token}",
+        "POST qa-demo-tienda/api/xpay/eventos",
         "GET health",
         "POST api/auth/login",
         "POST api/auth/recuperar-clave",
@@ -81,5 +97,19 @@ public class EndpointsAnonimosTests
     {
         var accion = Acciones().Single(a => a.Endpoint == "GET api/diagnostics/error-test").Accion;
         Assert.True(accion.IsDefined(typeof(SoloAmbienteNoProductivoAttribute), inherit: true));
+    }
+
+    [Fact]
+    public void PasarelaSoloExponeLecturaPublicaYCreacionFinancieraConAutenticacionPropia()
+    {
+        var external=Acciones().Where(a=>a.Controller==typeof(PasarelaApiController)).ToList();
+        Assert.Equal(3,external.Count);
+        Assert.All(external,a=>Assert.True(a.Accion.IsDefined(typeof(AllowAnonymousAttribute),true)));
+        var create=Assert.Single(external,a=>a.Endpoint.StartsWith("POST ",StringComparison.Ordinal));
+        Assert.True(create.Accion.IsDefined(typeof(OperacionFinancieraAttribute),true));
+        var publicCheckout=Acciones().Where(a=>a.Controller==typeof(PasarelaPublicoController)).ToList();
+        Assert.StartsWith("GET ",Assert.Single(publicCheckout).Endpoint);
+        Assert.All(Acciones().Where(a=>a.Controller==typeof(PasarelaIntegracionController)),
+            a=>Assert.False(EsAnonima(a.Controller,a.Accion)));
     }
 }

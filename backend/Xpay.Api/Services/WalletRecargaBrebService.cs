@@ -40,7 +40,8 @@ public sealed class WalletRecargaBrebService(
         {
             resultado = await motor.ConciliarPagoAutenticadoAsync(paymentId, ct);
             var caso = await motor.ObtenerCasoAsync(resultado.IdCaso, ct);
-            if (caso?.Motivo is "DATOS_INCOMPLETOS" or "PAGO_NO_LIQUIDADO")
+            if (caso?.Motivo is "DATOS_INCOMPLETOS" or "PAGO_NO_LIQUIDADO"
+                or "PASARELA_DATOS_PENDIENTES" or "PASARELA_LIQUIDACION_PENDIENTE")
                 throw new InvalidOperationException("Passport aún está completando los datos de la recarga. Se reintentará la notificación.");
         }
         logger.LogInformation("RECARGA_BREB_WEBHOOK caso={Caso} estado={Estado}",resultado.IdCaso,resultado.Estado);

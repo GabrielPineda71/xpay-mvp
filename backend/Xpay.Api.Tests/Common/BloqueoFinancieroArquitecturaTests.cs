@@ -20,6 +20,11 @@ public sealed class BloqueoFinancieroArquitecturaTests
     // que no esté aquí ni lleve [OperacionFinanciera] hace fallar la prueba.
     private static readonly HashSet<string> NoFinancieros =
     [
+        // Merchant server credentials and ownership handshake do not create a
+        // bank QR, obligation or balance movement. Revocation stays available
+        // during a financial pause; cobro creation is classified separately.
+        "PasarelaIntegracionController.Crear", "PasarelaIntegracionController.Verificar",
+        "PasarelaIntegracionController.Revocar",
         // Identidad, sesión, perfil y KYC (navegación y visualización).
         "AuthController.Login", "AuthController.CambiarClave", "AuthController.CambiarClaveObligatoria",
         "RecuperacionClaveController.SolicitarRecuperacion", "RecuperacionClaveController.RestablecerClave",
@@ -89,6 +94,10 @@ public sealed class BloqueoFinancieroArquitecturaTests
         // LibranzaRecaudoAplicacionService exige el interruptor antes de aplicar:
         // queda sin procesar y Passport reintenta (nunca un 200 sin procesar).
         "PassportWebhookController.Webhook",
+        // Signed merchant callback updates only three isolated QA demo tables after
+        // authenticating the existing payment over HTTPS. It never calls a provider
+        // payment setter or writes Wallet/ledger. Creation has OperacionFinanciera.
+        "QaDemoTiendaController.Webhook",
     ];
 
     private static readonly Type[] AtributosEscritura =

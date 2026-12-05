@@ -833,6 +833,7 @@ public sealed class ContinuidadRecargaBrebSqlTests
         public async ValueTask DisposeAsync()
         {
             await using var db = Abrir();
+            await SyntheticInboundClaimCleanup.EliminarAsync(db,pagos,wallets,lotes);
             var ledgerIds = await db.WalletRecargasBreb.Where(r => wallets.Contains(r.IdWallet)).Select(r => r.IdTransaccionLedger).ToListAsync();
             if (cursorPropio) await db.WalletRecargasBrebCursors.Where(c => c.PassportAccountId == Cuenta).ExecuteDeleteAsync();
             await db.WalletMovimientos.Where(m => wallets.Contains(m.IdWallet)).ExecuteDeleteAsync();

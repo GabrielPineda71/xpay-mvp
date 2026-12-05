@@ -10,6 +10,7 @@ import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { generarComprobantePdfCierre } from '../utils/comprobanteCierrePdf.ts';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
+import { PasarelaResumen } from '../components/comercio/PasarelaResumen.tsx';
 
 // Fuente: GET /api/comercio/dashboard (ComercioViewController, rol COMERCIO).
 // /api/reportes/comercios/{id}/resumen quedó restringido a ADMIN_XPAY/SUPERUSUARIO
@@ -725,6 +726,7 @@ export function MiComercioPage() {
         <SoloQa>{' · '}<span className="badge badge-info">QA / Demo</span></SoloQa>
         {scope && <>{' · '}<span className="badge badge-ok">{scope.rolComercio}</span></>}
       </p>
+      <PasarelaResumen compacto />
 
       {loading ? (
         <div className="loading">Cargando información del comercio...</div>
