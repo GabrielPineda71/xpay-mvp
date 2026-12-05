@@ -65,6 +65,8 @@ public class ComercioAliadoService
 
     public async Task<ComercioAliadoResponse> CrearAsync(CrearComercioAliadoRequest req, long adminId)
     {
+        if(req.IdComercioExistente.HasValue)
+            throw new InvalidOperationException("Crea la ficha sin vínculo operativo. Después usa Habilitar comercio o la acción de vinculación manual.");
         ValidarCrearComercio(req);
         if (await _db.ComerciosAliados.AnyAsync(c => c.Nit == req.Nit.Trim()))
             throw new InvalidOperationException($"Ya existe un comercio aliado con NIT '{req.Nit}'.");
@@ -72,7 +74,6 @@ public class ComercioAliadoService
         var now = DateTime.UtcNow;
         var c = new ComercioAliado
         {
-            IdComercioExistente   = req.IdComercioExistente,
             RazonSocial           = req.RazonSocial.Trim(),
             NombreComercial       = req.NombreComercial.Trim(),
             Nit                   = req.Nit.Trim(),
@@ -104,6 +105,8 @@ public class ComercioAliadoService
     {
         var c = await _db.ComerciosAliados.FindAsync(id)
             ?? throw new KeyNotFoundException($"Comercio aliado {id} no encontrado.");
+        if(req.IdComercioExistente.HasValue&&req.IdComercioExistente!=c.IdComercioExistente)
+            throw new VinculacionOperativaConflictoException();
 
         if (!string.IsNullOrWhiteSpace(req.RazonSocial))        c.RazonSocial         = req.RazonSocial.Trim();
         if (!string.IsNullOrWhiteSpace(req.NombreComercial))     c.NombreComercial     = req.NombreComercial.Trim();
@@ -133,7 +136,6 @@ public class ComercioAliadoService
         c.Observaciones         = req.Observaciones?.Trim()           ?? c.Observaciones;
         if (req.FechaInicioConvenio != null) c.FechaInicioConvenio = ParseDateOnly(req.FechaInicioConvenio);
         if (req.FechaFinConvenio    != null) c.FechaFinConvenio    = ParseDateOnly(req.FechaFinConvenio);
-        if (req.IdComercioExistente.HasValue) c.IdComercioExistente = req.IdComercioExistente;
         c.UpdatedAt        = DateTime.UtcNow;
         c.UpdatedByUsuario = adminId;
 
@@ -159,6 +161,11 @@ public class ComercioAliadoService
         _logger.LogInformation("{Event} id={Id} admin={Admin}", logEvent, id, adminId);
         return ToResponse(c);
     }
+
+    public Task<HabilitacionOperativaComercioResponse> HabilitarOperativoAsync(long id,long adminId,CancellationToken ct=default)
+        =>new ComercioHabilitacionOperativaService(_db).HabilitarAsync(id,adminId,ct);
+    public Task<HabilitacionOperativaComercioResponse> ConsultarHabilitacionOperativaAsync(long id,long adminId,CancellationToken ct=default)
+        =>new ComercioHabilitacionOperativaService(_db).ConsultarAsync(id,adminId,ct);
 
     // ── Representantes legales ────────────────────────────────────────────────
 

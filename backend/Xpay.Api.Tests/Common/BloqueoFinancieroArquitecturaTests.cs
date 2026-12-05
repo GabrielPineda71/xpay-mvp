@@ -69,6 +69,9 @@ public sealed class BloqueoFinancieroArquitecturaTests
         "LibranzaAutorizacionAnticipoController.Autorizar",
         "LibranzaAutorizacionAnticipoController.Revocar",
         "LibranzaEmpresaController.ImportarEmpleados", "LibranzaEmpresaController.CancelarLote",
+        // Manual operational setup creates only a merchant and zero-balance Wallet,
+        // persisted link and audit. No ledger, movement, funds, role or KYC write.
+        "ComerciosAliadosController.HabilitarOperativo",
         "ComerciosAliadosController.Crear", "ComerciosAliadosController.Actualizar",
         "ComerciosAliadosController.Activar", "ComerciosAliadosController.Inactivar",
         "ComerciosAliadosController.CrearRepresentante", "ComerciosAliadosController.ActualizarRepresentante",

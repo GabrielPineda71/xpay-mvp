@@ -96,19 +96,21 @@ public class ComercioDisponibilidadService
     public async Task VincularComercioOperativoAsync(
         long idComercioAliado, long idComercioExistente, long adminId)
     {
-        var aliado = await _db.ComerciosAliados.FindAsync(idComercioAliado)
+        var aliado = await _db.ComerciosAliados.AsNoTracking().SingleOrDefaultAsync(x=>x.IdComercioAliado==idComercioAliado)
             ?? throw new KeyNotFoundException($"Comercio aliado {idComercioAliado} no encontrado.");
-
-        var comercio = await _db.Comercios.FindAsync(idComercioExistente)
+        if(aliado.IdComercioExistente.HasValue&&aliado.IdComercioExistente!=idComercioExistente)
+            throw new VinculacionOperativaConflictoException();
+        var comercio = await _db.Comercios.AsNoTracking().SingleOrDefaultAsync(x=>x.IdComercio==idComercioExistente)
             ?? throw new KeyNotFoundException($"Comercio operativo {idComercioExistente} no encontrado.");
-
-        if (comercio.Estado != "ACTIVO")
+        if(comercio.Estado!="ACTIVO")
             throw new InvalidOperationException($"El comercio operativo {idComercioExistente} no está ACTIVO.");
-
-        aliado.IdComercioExistente = idComercioExistente;
-        aliado.UpdatedAt           = DateTime.UtcNow;
-        aliado.UpdatedByUsuario    = adminId;
-        await _db.SaveChangesAsync();
+        // The legacy human action can fill an empty link, never overwrite a link
+        // committed after its read (including one created by manual provisioning).
+        var changed=await _db.ComerciosAliados.Where(x=>x.IdComercioAliado==idComercioAliado
+            &&(x.IdComercioExistente==null||x.IdComercioExistente==idComercioExistente))
+            .ExecuteUpdateAsync(s=>s.SetProperty(x=>x.IdComercioExistente,(long?)idComercioExistente)
+                .SetProperty(x=>x.UpdatedAt,(DateTime?)DateTime.UtcNow).SetProperty(x=>x.UpdatedByUsuario,(long?)adminId));
+        if(changed!=1)throw new VinculacionOperativaConflictoException();
     }
 
     // ── Parámetros liquidación anticipada ────────────────────────────────────
@@ -927,3 +929,6 @@ public class ComercioDisponibilidadService
             creados, actualizados, Aplicado: true, []);
     }
 }
+
+public sealed class VinculacionOperativaConflictoException:InvalidOperationException
+{public VinculacionOperativaConflictoException():base("El comercio ya tiene un vínculo operativo. Actualiza su estado; no se reemplazará el vínculo existente.") { }}

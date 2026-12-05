@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { get, post, put } from '../api/client.ts';
+import { Link, useSearchParams } from 'react-router-dom';
+import { get, getBlob, post, postForm, put, HttpUncertainError } from '../api/client.ts';
+import { useAuth } from '../auth/AuthContext.tsx';
 import { fmtMoney } from '../utils.ts';
 
 interface Parametro {
@@ -62,14 +64,17 @@ interface ImportResult {
 const SCOPE_GLOBAL  = 'global';
 const SCOPE_CA      = 'ca';
 
-// Hardcode del Comercio Aliado Demo QA hasta que haya endpoint de listado genérico
-const COMERCIOS_ALIADOS: ComercioAliadoOption[] = [
-  { idComercioAliado: 1, nombreComercial: 'Comercio Aliado Demo XPAY (QA)' },
-];
-
 export function ParametrosLiquidacionPage() {
+  const { user } = useAuth();
+  const puedeAdministrar = !!user && !user.roles.includes('CONSULTA_CONTABLE_XPAY')
+    && user.roles.some(r => r === 'ADMIN_XPAY' || r === 'SUPERUSUARIO');
+  const [query] = useSearchParams();
+  const requestedId = Number(query.get('idComercioAliado'));
+  const [comercios, setComercios] = useState<ComercioAliadoOption[]>([]);
+  const [comerciosLoading, setComerciosLoading] = useState(true);
+  const [comerciosError, setComerciosError] = useState('');
   const [scope,    setScope]    = useState<typeof SCOPE_GLOBAL | typeof SCOPE_CA>(SCOPE_CA);
-  const [caId,     setCaId]     = useState<number>(1);
+  const [caId,     setCaId]     = useState<number | null>(null);
 
   const [params,   setParams]   = useState<Parametro[]>([]);
   const [loading,  setLoading]  = useState(true);
@@ -77,6 +82,13 @@ export function ParametrosLiquidacionPage() {
   const [editing,  setEditing]  = useState<Record<number, { pct?: string; aplIva?: boolean; pctIva?: string }>>({});
   const [saving,   setSaving]   = useState<number | null>(null);
   const [saveMsg,  setSaveMsg]  = useState<Record<number, Msg>>({});
+  const loadSequence = useRef(0);
+  const writeLock = useRef(false);
+  const [showNew, setShowNew] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createMsg, setCreateMsg] = useState<Msg | null>(null);
+  const [createUncertain, setCreateUncertain] = useState(false);
+  const [nuevo, setNuevo] = useState({ dias: '', descuento: '', aplicaIva: false, iva: '' });
 
   const [liqFechaCorte,  setLiqFechaCorte]  = useState('');
   const [liqComercioId,  setLiqComercioId]  = useState('');
@@ -87,7 +99,7 @@ export function ParametrosLiquidacionPage() {
 
   // Import CSV state
   const [impScope,   setImpScope]   = useState<typeof SCOPE_GLOBAL | typeof SCOPE_CA>(SCOPE_CA);
-  const [impCaId,    setImpCaId]    = useState<number>(1);
+  const [impCaId,    setImpCaId]    = useState<number | null>(null);
   const [impFile,    setImpFile]    = useState<File | null>(null);
   const [impBusy,    setImpBusy]    = useState(false);
   const [impMsg,     setImpMsg]     = useState<Msg | null>(null);
@@ -96,23 +108,91 @@ export function ParametrosLiquidacionPage() {
   const [copyMsg,    setCopyMsg]    = useState<Msg | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { void loadParams(); }, [scope, caId]);
+  const selectedValid = caId !== null && comercios.some(c => c.idComercioAliado === caId);
+  const importValid = impScope === SCOPE_GLOBAL || (impCaId !== null && comercios.some(c => c.idComercioAliado === impCaId));
+  const targetValid = scope === SCOPE_GLOBAL || selectedValid;
+  const mutating = creating || saving !== null || impBusy || copyBusy || liqBusy;
+  const targetKey = `${user?.idUsuario ?? ''}|${scope}|${caId ?? ''}|${requestedId}`;
+  const targetRef = useRef(targetKey);
+  targetRef.current = targetKey;
+
+  useEffect(() => {
+    let current = true;
+    if (!puedeAdministrar) { setComerciosLoading(false); return; }
+    get<{ success: boolean; data: ComercioAliadoOption[] }>('/api/comercios-aliados/admin')
+      .then(r => {
+        if (!current) return;
+        if (!r.success || !Array.isArray(r.data) || r.data.some(c => !Number.isSafeInteger(c.idComercioAliado) || c.idComercioAliado <= 0 || !c.nombreComercial))
+          throw new Error('No pudimos confirmar el listado de comercios.');
+        setComercios(r.data);
+        if (Number.isSafeInteger(requestedId) && requestedId > 0 && r.data.some(c => c.idComercioAliado === requestedId)) {
+          setCaId(requestedId); setImpCaId(requestedId);
+        }
+      })
+      .catch(e => { if (current) setComerciosError((e as Error).message); })
+      .finally(() => { if (current) setComerciosLoading(false); });
+    return () => { current = false; };
+  }, [puedeAdministrar, requestedId, user?.idUsuario]);
+
+  useEffect(() => { void loadParams(); return () => { loadSequence.current++; }; }, [targetKey, selectedValid, puedeAdministrar]);
 
   async function loadParams() {
+    if (targetRef.current !== targetKey) return;
+    const sequence = ++loadSequence.current;
+    setParams([]); setEditing({}); setSaveMsg({});
+    if (!puedeAdministrar || !targetValid) { setLoading(false); setErr(null); return; }
     setLoading(true); setErr(null);
     try {
       const url = scope === SCOPE_GLOBAL
         ? '/api/comercios-aliados/admin/parametros-liquidacion'
         : `/api/comercios-aliados/admin/parametros-liquidacion?idComercioAliado=${caId}`;
       const r = await get<{ success: boolean; data: Parametro[] }>(url);
+      if (sequence !== loadSequence.current || targetRef.current !== targetKey) return;
+      const expected = scope === SCOPE_GLOBAL ? null : caId;
+      if (!r.success || !Array.isArray(r.data) || r.data.some(p => p.idComercioAliado !== expected))
+        throw new Error('La respuesta no corresponde al comercio seleccionado.');
       setParams(r.data ?? []);
       setEditing({});
     } catch (e) {
-      setErr((e as Error).message);
-    } finally { setLoading(false); }
+      if (sequence === loadSequence.current && targetRef.current === targetKey) setErr((e as Error).message);
+    } finally { if (sequence === loadSequence.current && targetRef.current === targetKey) setLoading(false); }
+  }
+
+  async function crearParametro() {
+    if (writeLock.current || mutating || !puedeAdministrar || !targetValid || loading || err !== null || createUncertain) return;
+    const decimal = (s: string) => /^\d+(?:[.,]\d+)?$/.test(s.trim()) ? Number(s.trim().replace(',', '.')) : NaN;
+    const dias = decimal(nuevo.dias), descuento = decimal(nuevo.descuento), iva = nuevo.aplicaIva ? decimal(nuevo.iva) : 0;
+    if (!Number.isInteger(dias) || dias < 0 || dias > 60 || !Number.isFinite(descuento) || descuento < 0 || descuento > 100
+      || (nuevo.aplicaIva && (!Number.isFinite(iva) || iva <= 0 || iva > 100))) {
+      setCreateMsg({ ok: false, text: 'Revisa los días (0–60), descuento (0–100) e IVA (mayor que 0 y hasta 100 si aplica).' }); return;
+    }
+    if (params.some(p => p.diasFaltantes === dias && p.estado === 'ACTIVO')) {
+      setCreateMsg({ ok: false, text: 'Ya existe una regla activa para esos días. Edítala en la tabla.' }); return;
+    }
+    writeLock.current = true; setCreating(true); setCreateMsg(null);
+    try {
+      const r = await post<{ success: boolean; data: Parametro }>('/api/comercios-aliados/admin/parametros-liquidacion', {
+        idComercioAliado: scope === SCOPE_GLOBAL ? null : caId, diasFaltantes: dias,
+        porcentajeDescuento: descuento, aplicaIva: nuevo.aplicaIva, porcentajeIva: iva,
+      });
+      if (targetRef.current !== targetKey) return;
+      if (!r.success || !r.data || r.data.idComercioAliado !== (scope === SCOPE_GLOBAL ? null : caId)
+        || r.data.diasFaltantes !== dias || r.data.porcentajeDescuento !== descuento || r.data.aplicaIva !== nuevo.aplicaIva
+        || (nuevo.aplicaIva && r.data.porcentajeIva !== iva)) throw new HttpUncertainError('Respuesta no confirmada.');
+      setCreateMsg({ ok: true, text: 'Parámetro creado correctamente.' }); setShowNew(false);
+      setNuevo({ dias: '', descuento: '', aplicaIva: false, iva: '' }); await loadParams();
+    } catch (e) {
+      if (targetRef.current !== targetKey) return;
+      if (e instanceof HttpUncertainError) {
+        setCreateUncertain(true); setCreateMsg({ ok: false, text: 'No pudimos confirmar si se guardó. Consulta la tabla antes de repetir el registro.' }); await loadParams();
+      } else setCreateMsg({ ok: false, text: (e as Error).message });
+    } finally { writeLock.current = false; setCreating(false); }
   }
 
   async function handleSaveParam(p: Parametro) {
+    if (writeLock.current || mutating || !puedeAdministrar || !targetValid || loading || err !== null
+      || p.idComercioAliado !== (scope === SCOPE_GLOBAL ? null : caId)
+      || !params.some(x => x.idParametro === p.idParametro)) return;
     const edit = editing[p.idParametro];
     if (!edit) return;
 
@@ -129,10 +209,11 @@ export function ParametrosLiquidacionPage() {
       return;
     }
 
-    setSaving(p.idParametro);
+    writeLock.current = true; setSaving(p.idParametro);
     try {
       await put(`/api/comercios-aliados/admin/parametros-liquidacion/${p.idParametro}`,
         { porcentajeDescuento: pct, aplicaIva: aplIva, porcentajeIva: aplIva ? pctIva : 0 });
+      if (targetRef.current !== targetKey) return;
       setParams(ps => ps.map(x =>
         x.idParametro === p.idParametro
           ? { ...x, porcentajeDescuento: pct, aplicaIva: aplIva, porcentajeIva: aplIva ? pctIva : 0 }
@@ -142,7 +223,7 @@ export function ParametrosLiquidacionPage() {
       setTimeout(() => setSaveMsg(m => { const c = { ...m }; delete c[p.idParametro]; return c; }), 2000);
     } catch (e) {
       setSaveMsg(m => ({ ...m, [p.idParametro]: { ok: false, text: (e as Error).message } }));
-    } finally { setSaving(null); }
+    } finally { writeLock.current = false; setSaving(null); }
   }
 
   async function handleEjecutarLiquidacion() {
@@ -194,11 +275,12 @@ export function ParametrosLiquidacionPage() {
   }
 
   async function handleImportarCsv(modo: 'VALIDAR' | 'APLICAR') {
+    if (writeLock.current || mutating || !puedeAdministrar || !importValid) return;
     if (!impFile) { setImpMsg({ ok: false, text: 'Selecciona un archivo CSV primero.' }); return; }
-    setImpBusy(true); setImpMsg(null); setImpResult(null);
+    writeLock.current = true; setImpBusy(true); setImpMsg(null); setImpResult(null);
     try {
       const fd = buildFormData(modo);
-      const r = await post<{ success: boolean; data: ImportResult; message?: string }>(
+      const r = await postForm<{ success: boolean; data: ImportResult; message?: string }>(
         '/api/comercios-aliados/admin/parametros-liquidacion/importar', fd);
       if (r.success) {
         setImpResult(r.data);
@@ -215,11 +297,12 @@ export function ParametrosLiquidacionPage() {
       }
     } catch (e) {
       setImpMsg({ ok: false, text: (e as Error).message });
-    } finally { setImpBusy(false); }
+    } finally { writeLock.current = false; setImpBusy(false); }
   }
 
   async function handleCopiarGlobal() {
-    setCopyBusy(true); setCopyMsg(null);
+    if (writeLock.current || mutating || !puedeAdministrar || !importValid || impCaId === null) return;
+    writeLock.current = true; setCopyBusy(true); setCopyMsg(null);
     try {
       const r = await post<{ success: boolean; data: ImportResult; message?: string }>(
         `/api/comercios-aliados/admin/parametros-liquidacion/copiar-global/${impCaId}`, {});
@@ -231,14 +314,16 @@ export function ParametrosLiquidacionPage() {
       }
     } catch (e) {
       setCopyMsg({ ok: false, text: (e as Error).message });
-    } finally { setCopyBusy(false); }
+    } finally { writeLock.current = false; setCopyBusy(false); }
   }
 
-  function handleDescargarPlantilla() {
-    const a = document.createElement('a');
-    a.href = '/api/comercios-aliados/admin/parametros-liquidacion/plantilla';
-    a.download = 'plantilla_parametros_liquidacion.csv';
-    a.click();
+  async function handleDescargarPlantilla() {
+    try {
+      const blob = await getBlob('/api/comercios-aliados/admin/parametros-liquidacion/plantilla');
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'plantilla_parametros_liquidacion.csv';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { setImpMsg({ ok: false, text: `No se pudo descargar la plantilla: ${(e as Error).message}` }); }
   }
 
   function isDirty(p: Parametro) {
@@ -250,9 +335,14 @@ export function ParametrosLiquidacionPage() {
     return pct !== p.porcentajeDescuento || aplIva !== p.aplicaIva || pctIva !== p.porcentajeIva;
   }
 
+  if (!puedeAdministrar) return <p role="alert">Sólo los administradores de XPAY pueden registrar parámetros de comercios.</p>;
   return (
     <div className="page">
       <h2>Parámetros Liquidación</h2>
+      <p><Link to="/admin/comercios-aliados">Registrar y administrar comercios</Link></p>
+      {comerciosLoading && <p>Cargando comercios...</p>}
+      {comerciosError && <p role="alert">No pudimos cargar los comercios: {comerciosError}</p>}
+      {!comerciosLoading && !comerciosError && comercios.length === 0 && <p>Primero registra un comercio aliado o selecciona Global XPAY.</p>}
       <p className="tab-hint">
         Tasas de descuento para liquidación <strong>anticipada</strong> (días 0–60 faltantes).
         Aplica solo cuando el comercio decide liquidar antes de la fecha pactada.
@@ -270,25 +360,27 @@ export function ParametrosLiquidacionPage() {
 
       {/* ── Selector de scope ── */}
       <div style={{
-        display: 'flex', gap: '1rem', alignItems: 'center',
+        display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center',
         marginBottom: '1.25rem', padding: '0.75rem 1rem',
         background: '#f7fafc', border: '1px solid #e2e8f0', borderRadius: '8px',
       }}>
         <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#4a5568' }}>Ver parámetros de:</span>
         <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem', cursor: 'pointer' }}>
           <input type="radio" value={SCOPE_CA} checked={scope === SCOPE_CA}
-            onChange={() => setScope(SCOPE_CA)} />
+            disabled={mutating} onChange={() => { setScope(SCOPE_CA); setShowNew(false); setCreateMsg(null); }} />
           Comercio aliado
         </label>
         <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem', cursor: 'pointer' }}>
           <input type="radio" value={SCOPE_GLOBAL} checked={scope === SCOPE_GLOBAL}
-            onChange={() => setScope(SCOPE_GLOBAL)} />
+            disabled={mutating} onChange={() => { setScope(SCOPE_GLOBAL); setShowNew(false); setCreateMsg(null); }} />
           Global XPAY (default)
         </label>
         {scope === SCOPE_CA && (
-          <select value={caId} onChange={e => setCaId(Number(e.target.value))}
-            style={{ fontSize: '0.84rem', padding: '0.2rem 0.4rem' }}>
-            {COMERCIOS_ALIADOS.map(ca => (
+          <select aria-label="Comercio de los parámetros" value={caId ?? ''} disabled={mutating || comerciosLoading || !!comerciosError}
+            onChange={e => { setCaId(e.target.value ? Number(e.target.value) : null); setShowNew(false); setCreateMsg(null); }}
+            style={{ fontSize: '0.84rem', padding: '0.2rem 0.4rem', maxWidth: '100%' }}>
+            <option value="">Selecciona un comercio</option>
+            {comercios.map(ca => (
               <option key={ca.idComercioAliado} value={ca.idComercioAliado}>
                 #{ca.idComercioAliado} — {ca.nombreComercial}
               </option>
@@ -296,6 +388,25 @@ export function ParametrosLiquidacionPage() {
           </select>
         )}
       </div>
+
+      {!targetValid && <p>Selecciona el comercio cuyos parámetros vas a registrar.</p>}
+      <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+        <button disabled={!targetValid || loading || err !== null || mutating || createUncertain} onClick={() => { setShowNew(true); setCreateMsg(null); }}>Agregar parámetro</button>
+        <button disabled={!targetValid || mutating} onClick={() => void loadParams()}>Actualizar parámetros</button>
+      </div>
+      {createMsg && <p role="status" className={createMsg.ok ? 'success-msg' : 'error-msg'}>{createMsg.text}</p>}
+      {showNew && <form onSubmit={e => { e.preventDefault(); void crearParametro(); }} style={{ marginBottom: '1.5rem', padding: '1rem', border: '1px solid #cbd5e0', borderRadius: 8 }}>
+        <h3>Nuevo parámetro</h3>
+        <p>{scope === SCOPE_GLOBAL ? 'Aplicará a Global XPAY.' : `Aplicará a ${comercios.find(c => c.idComercioAliado === caId)?.nombreComercial}.`}</p>
+        <fieldset disabled={mutating || createUncertain} style={{ display: 'flex', flexWrap: 'wrap', gap: '1rem', border: 0, padding: 0 }}>
+          <label>Días faltantes (0–60)<input inputMode="numeric" required value={nuevo.dias} onChange={e => setNuevo(n => ({ ...n, dias: e.target.value }))} /></label>
+          <label>Descuento (%)<input inputMode="decimal" required value={nuevo.descuento} onChange={e => setNuevo(n => ({ ...n, descuento: e.target.value }))} /></label>
+          <label><input type="checkbox" checked={nuevo.aplicaIva} onChange={e => setNuevo(n => ({ ...n, aplicaIva: e.target.checked }))} />Aplica IVA</label>
+          {nuevo.aplicaIva && <label>IVA (%)<input inputMode="decimal" required value={nuevo.iva} onChange={e => setNuevo(n => ({ ...n, iva: e.target.value }))} /></label>}
+          <button type="submit">{creating ? 'Guardando...' : 'Guardar parámetro'}</button>
+          <button type="button" onClick={() => setShowNew(false)}>Cancelar</button>
+        </fieldset>
+      </form>}
 
       {/* ── Tabla de parámetros ── */}
       {loading ? (
@@ -306,7 +417,7 @@ export function ParametrosLiquidacionPage() {
         <div className="table-wrapper" style={{ marginBottom: '2rem' }}>
           <div className="table-title">
             Parámetros descuento anticipado — {scope === SCOPE_CA
-              ? `Comercio Aliado #${caId}`
+              ? (comercios.find(c => c.idComercioAliado === caId)?.nombreComercial ?? 'Selecciona un comercio')
               : 'Global XPAY (default)'}
             {' '}({params.length} entradas)
           </div>
@@ -323,7 +434,7 @@ export function ParametrosLiquidacionPage() {
                 </tr>
               </thead>
               <tbody>
-                {params.map(p => {
+                {params.filter(p => p.idComercioAliado === (scope === SCOPE_GLOBAL ? null : caId)).map(p => {
                   const aplIvaVal = editVal(p, 'aplIva') as boolean;
                   const msg = saveMsg[p.idParametro];
                   return (
@@ -365,7 +476,7 @@ export function ParametrosLiquidacionPage() {
                           <button
                             className="btn-confirm"
                             style={{ fontSize: '0.78rem', padding: '0.2rem 0.6rem' }}
-                            disabled={saving === p.idParametro}
+                            disabled={mutating}
                             onClick={() => void handleSaveParam(p)}
                           >
                             {saving === p.idParametro ? '...' : 'Guardar'}
@@ -408,18 +519,20 @@ export function ParametrosLiquidacionPage() {
           <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>Scope:</span>
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem', cursor: 'pointer' }}>
             <input type="radio" value={SCOPE_CA} checked={impScope === SCOPE_CA}
-              onChange={() => setImpScope(SCOPE_CA)} />
+              disabled={mutating} onChange={() => setImpScope(SCOPE_CA)} />
             Comercio Aliado
           </label>
           <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.84rem', cursor: 'pointer' }}>
             <input type="radio" value={SCOPE_GLOBAL} checked={impScope === SCOPE_GLOBAL}
-              onChange={() => setImpScope(SCOPE_GLOBAL)} />
+              disabled={mutating} onChange={() => setImpScope(SCOPE_GLOBAL)} />
             Global XPAY
           </label>
           {impScope === SCOPE_CA && (
-            <select value={impCaId} onChange={e => setImpCaId(Number(e.target.value))}
-              style={{ fontSize: '0.84rem', padding: '0.2rem 0.4rem' }}>
-              {COMERCIOS_ALIADOS.map(ca => (
+            <select aria-label="Comercio de la carga masiva" value={impCaId ?? ''} disabled={mutating || comerciosLoading || !!comerciosError}
+              onChange={e => { setImpCaId(e.target.value ? Number(e.target.value) : null); setImpMsg(null); setImpResult(null); setCopyMsg(null); }}
+              style={{ fontSize: '0.84rem', padding: '0.2rem 0.4rem', maxWidth: '100%' }}>
+              <option value="">Selecciona un comercio</option>
+              {comercios.map(ca => (
                 <option key={ca.idComercioAliado} value={ca.idComercioAliado}>
                   #{ca.idComercioAliado} — {ca.nombreComercial}
                 </option>
@@ -443,7 +556,7 @@ export function ParametrosLiquidacionPage() {
           />
           <button
             onClick={() => void handleImportarCsv('VALIDAR')}
-            disabled={impBusy || !impFile}
+            disabled={mutating || !impFile || !importValid}
             style={{ padding: '0.3rem 0.75rem', background: '#fff', border: '1px solid #93c5fd',
               borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem', color: '#1e40af', fontWeight: 600,
               opacity: (!impFile || impBusy) ? 0.5 : 1 }}>
@@ -451,7 +564,7 @@ export function ParametrosLiquidacionPage() {
           </button>
           <button
             onClick={() => void handleImportarCsv('APLICAR')}
-            disabled={impBusy || !impFile}
+            disabled={mutating || !impFile || !importValid}
             style={{ padding: '0.3rem 0.75rem', background: '#1e40af', border: 'none',
               borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem', color: '#fff', fontWeight: 600,
               opacity: (!impFile || impBusy) ? 0.5 : 1 }}>
@@ -460,7 +573,7 @@ export function ParametrosLiquidacionPage() {
           {impScope === SCOPE_CA && (
             <button
               onClick={() => void handleCopiarGlobal()}
-              disabled={copyBusy}
+              disabled={mutating || !importValid}
               style={{ padding: '0.3rem 0.75rem', background: '#d97706', border: 'none',
                 borderRadius: '6px', cursor: 'pointer', fontSize: '0.82rem', color: '#fff', fontWeight: 600,
                 opacity: copyBusy ? 0.5 : 1 }}>

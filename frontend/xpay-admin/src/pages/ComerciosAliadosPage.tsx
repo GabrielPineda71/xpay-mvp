@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { get, post, put, API_BASE_URL } from '../api/client.ts';
 import { fmtDate } from '../utils.ts';
 import { liquidarYRecuperar } from '../utils/recuperarLiquidacion.ts';
+import { HabilitarComercioOperativoSection } from '../components/comercio/HabilitarComercioOperativoSection.tsx';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -648,6 +650,9 @@ export function ComerciosAliadosPage() {
           </div>
         </div>
         <Notif />
+        <p><Link to={`/admin/parametros-liquidacion-comercio?idComercioAliado=${selected.idComercioAliado}`}>Parámetros de liquidación de este comercio</Link></p>
+        <HabilitarComercioOperativoSection key={selected.idComercioAliado} comercio={selected}
+          onHabilitado={idComercio => setSelected(current => current?.idComercioAliado === selected.idComercioAliado ? { ...current, idComercioExistente: idComercio } : current)} />
 
         {/* Tabs */}
         <div style={{ display:'flex', gap:'0.4rem', borderBottom:'2px solid #e2e8f0', marginBottom:'1.5rem', flexWrap:'wrap' }}>
@@ -1004,7 +1009,7 @@ export function ComerciosAliadosPage() {
                   ? <span>ID Comercio: <strong className="mono">{selected.idComercioExistente}</strong></span>
                   : <span style={{ color:'#e53e3e' }}>Sin vincular</span>}
               </div>
-              <div style={{ display:'flex', gap:'0.75rem', alignItems:'center', flexWrap:'wrap' }}>
+              {!selected.idComercioExistente && <div style={{ display:'flex', gap:'0.75rem', alignItems:'center', flexWrap:'wrap' }}>
                 {inp('ID Comercio operativo', idComercioExistente, setIdComercioExistente, 'number')}
                 {btn(savingVinculo ? 'Guardando...' : 'Vincular', async () => {
                   const idOp = Number(idComercioExistente);
@@ -1021,7 +1026,7 @@ export function ComerciosAliadosPage() {
                   } catch(e) { setError((e as Error).message); }
                   finally { setSavingVinculo(false); }
                 }, 'primary', savingVinculo)}
-              </div>
+              </div>}
             </div>
 
             {/* Usuarios operativos */}

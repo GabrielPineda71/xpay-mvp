@@ -1,5 +1,6 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext.tsx';
 import { get } from '../api/client.ts';
 import { fmtMoney } from '../utils.ts';
 
@@ -31,6 +32,9 @@ function estadoBadge(estado: string) {
 }
 
 export function ComerciosListPage() {
+  const { user } = useAuth();
+  const puedeAdministrar = user?.roles.some(r => r === 'ADMIN_XPAY' || r === 'SUPERUSUARIO')
+    && !user.roles.includes('CONSULTA_CONTABLE_XPAY');
   const navigate = useNavigate();
   const [form,    setForm]    = useState<Filters>(EMPTY);
   const [applied, setApplied] = useState<Filters>(EMPTY);
@@ -66,6 +70,10 @@ export function ComerciosListPage() {
   return (
     <div className="page">
       <h2>Listado de comercios</h2>
+      {puedeAdministrar && <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+        <Link to="/admin/comercios-aliados">Registrar y administrar comercios</Link>
+        <Link to="/admin/parametros-liquidacion-comercio">Parámetros de liquidación</Link>
+      </div>}
 
       <form className="filter-form" onSubmit={handleBuscar}>
         <div className="filter-field">
