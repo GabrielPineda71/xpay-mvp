@@ -94,6 +94,10 @@ public sealed class BloqueoFinancieroArquitecturaTests
         // LibranzaRecaudoAplicacionService exige el interruptor antes de aplicar:
         // queda sin procesar y Passport reintenta (nunca un 200 sin procesar).
         "PassportWebhookController.Webhook",
+        // Signed merchant callback updates only three isolated QA demo tables after
+        // authenticating the existing payment over HTTPS. It never calls a provider
+        // payment setter or writes Wallet/ledger. Creation has OperacionFinanciera.
+        "QaDemoTiendaController.Webhook",
     ];
 
     private static readonly Type[] AtributosEscritura =

@@ -118,6 +118,15 @@ builder.Services.AddSingleton<Xpay.Api.Integrations.Pasarela.IPasarelaCallbackTr
 builder.Services.AddScoped<IPasarelaNotificacionWriter,PasarelaNotificacionWriter>();
 builder.Services.AddScoped<PasarelaNotificacionWorker>();
 builder.Services.AddHostedService<PasarelaNotificacionRunner>();
+// Isolated QA demonstration merchant. Default OFF; no database/network work unless all QA guards pass.
+builder.Services.AddSingleton<Xpay.Api.DemoTienda.QaDemoTiendaPolicy>();
+builder.Services.AddDbContext<Xpay.Api.DemoTienda.QaDemoStoreDbContext>(o=>o.UseSqlServer(builder.Configuration.GetConnectionString("XpayConnection")));
+builder.Services.AddHttpClient<Xpay.Api.DemoTienda.IQaDemoPasarelaClient,Xpay.Api.DemoTienda.QaDemoPasarelaClient>()
+    .ConfigurePrimaryHttpMessageHandler(()=>new HttpClientHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=false});
+builder.Services.AddScoped<Xpay.Api.DemoTienda.QaDemoTiendaService>();
+builder.Services.AddHostedService<Xpay.Api.DemoTienda.QaDemoTiendaWorker>();
+builder.Services.AddAntiforgery(o=>{o.HeaderName="X-Xpay-Demo-Csrf";o.Cookie.Name="__Host-XpayQaDemoCsrf";
+    o.Cookie.SecurePolicy=CookieSecurePolicy.Always;o.Cookie.SameSite=SameSiteMode.Strict;o.Cookie.Path="/";});
 builder.Services.AddScoped<CatalogoGeograficoService>();
 builder.Services.AddHostedService<CajaVencidaSchedulerService>();
 // XPAY-381 — reconciliación automática server-side de retiros Bre-B reales
@@ -429,6 +438,10 @@ builder.Services.AddRateLimiter(options =>
                 PermitLimit = 180, Window = TimeSpan.FromMinutes(1), QueueLimit = 0,
                 QueueProcessingOrder = QueueProcessingOrder.OldestFirst
             }));
+
+    options.AddPolicy("QaDemoTiendaCreatePolicy",httpContext=>RateLimitPartition.GetFixedWindowLimiter(
+        partitionKey:httpContext.Connection.RemoteIpAddress?.ToString()??"unknown",
+        factory:_=>new FixedWindowRateLimiterOptions{PermitLimit=2,Window=TimeSpan.FromMinutes(1),QueueLimit=0}));
 
     options.AddPolicy("DestinatarioWalletPolicy", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(

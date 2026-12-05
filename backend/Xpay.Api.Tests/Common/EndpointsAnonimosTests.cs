@@ -27,6 +27,15 @@ public class EndpointsAnonimosTests
         "POST api/pasarela/v1/cobros",
         "GET api/pasarela/v1/cobros/intentos/{key:guid}",
         "GET api/pasarela/v1/cobros/{id:guid}",
+        // QA-only demo merchant: hard domain/environment/SQL/Sandbox gates; fixed 5000 COP
+        // with CSRF/session quota. Callback requires HMAC plus authenticated PAID lookup.
+        "GET qa-demo-tienda",
+        "GET qa-demo-tienda/pedido/{token}",
+        "GET qa-demo-tienda/assets/{name}",
+        "POST qa-demo-tienda/api/pedidos",
+        "GET qa-demo-tienda/api/intentos/{intento:guid}",
+        "GET qa-demo-tienda/api/pedidos/{token}",
+        "POST qa-demo-tienda/api/xpay/eventos",
         "GET health",
         "POST api/auth/login",
         "POST api/auth/recuperar-clave",
