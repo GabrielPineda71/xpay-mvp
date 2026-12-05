@@ -229,3 +229,6 @@ public class CompleitudDocumentalResponse
     public int  TotalCargados         { get; set; }
     public int  TotalRequeridos       { get; set; } = 5;
 }
+
+// Manual setup status. No balance, permissions or activation of financial products are implied.
+public sealed record HabilitacionOperativaComercioResponse(long IdComercioAliado,bool Habilitado,long? IdComercio,long? IdWallet,bool Creado,string Estado);

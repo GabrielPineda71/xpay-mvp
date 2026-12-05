@@ -145,6 +145,12 @@ export async function post<T>(
   }
 }
 
+export async function getBlob(path: string, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<Blob> {
+  const res = await fetch(`${API_BASE_URL}${path}`, { headers: authHeaders(), signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) await handleResponse<never>(res);
+  return res.blob();
+}
+
 export async function postForm<T>(path: string, form: FormData, timeoutMs: number = DEFAULT_TIMEOUT_MS): Promise<T> {
   let res: Response;
   try {

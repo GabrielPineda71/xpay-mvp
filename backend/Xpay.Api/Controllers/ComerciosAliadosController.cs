@@ -63,6 +63,7 @@ public class ComerciosAliadosController : ControllerBase
         if (!TryGetAdminId(out var adminId)) return Unauthorized(new { success = false, message = "Token inválido." });
         try { return Ok(new { success = true, data = await _svc.ActualizarAsync(id, req, adminId) }); }
         catch (KeyNotFoundException ex) { return NotFound(new { success = false, message = ex.Message }); }
+        catch (VinculacionOperativaConflictoException ex) { return Conflict(new { success = false, message = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { success = false, message = ex.Message }); }
         catch { return StatusCode(500, new { success = false, message = "Error interno actualizando comercio aliado." }); }
     }
@@ -83,6 +84,25 @@ public class ComerciosAliadosController : ControllerBase
         try { return Ok(new { success = true, data = await _svc.InactivarAsync(id, adminId) }); }
         catch (KeyNotFoundException ex) { return NotFound(new { success = false, message = ex.Message }); }
         catch { return StatusCode(500, new { success = false, message = "Error interno." }); }
+    }
+
+    [HttpGet("{id:long}/habilitacion-operativa")]
+    public Task<IActionResult> HabilitacionOperativa(long id,CancellationToken ct)=>OperacionHabilitacion(id,false,ct);
+
+    [HttpPost("{id:long}/habilitar-operativo")]
+    public Task<IActionResult> HabilitarOperativo(long id,CancellationToken ct)=>OperacionHabilitacion(id,true,ct);
+
+    private async Task<IActionResult> OperacionHabilitacion(long id,bool crear,CancellationToken ct)
+    {
+        var claims=User.FindAll("idUsuario").ToArray();
+        if(claims.Length!=1||!long.TryParse(claims[0].Value,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var actor)
+            ||actor<=0||actor.ToString(System.Globalization.CultureInfo.InvariantCulture)!=claims[0].Value)return Unauthorized();
+        try{return Ok(new{success=true,data=crear?await _svc.HabilitarOperativoAsync(id,actor,ct):await _svc.ConsultarHabilitacionOperativaAsync(id,actor,ct)});}
+        catch(UnauthorizedAccessException){return StatusCode(403,new{success=false,message="No tienes permiso para habilitar este comercio."});}
+        catch(KeyNotFoundException){return NotFound(new{success=false,message="Comercio aliado no encontrado."});}
+        catch(InvalidOperationException ex){return Conflict(new{success=false,message=ex.Message});}
+        catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
+        catch{return StatusCode(503,new{success=false,message="No pudimos confirmar la habilitación. Consulta su estado antes de repetir."});}
     }
 
     // ── Representantes legales ────────────────────────────────────────────────
@@ -245,6 +265,7 @@ public class ComerciosAliadosController : ControllerBase
             return Ok(new { success = true, message = "Comercio operativo vinculado." });
         }
         catch (KeyNotFoundException ex)      { return NotFound(new { success = false, message = ex.Message }); }
+        catch (VinculacionOperativaConflictoException ex) { return Conflict(new { success = false, message = ex.Message }); }
         catch (InvalidOperationException ex) { return BadRequest(new { success = false, message = ex.Message }); }
         catch { return StatusCode(500, new { success = false, message = "Error interno." }); }
     }
