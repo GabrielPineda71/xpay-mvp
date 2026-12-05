@@ -98,6 +98,9 @@ public sealed class BloqueoFinancieroArquitecturaTests
         // authenticating the existing payment over HTTPS. It never calls a provider
         // payment setter or writes Wallet/ledger. Creation has OperacionFinanciera.
         "QaDemoTiendaController.Webhook",
+        // Scoped login ticket and sign-out do not move funds. The signed callback
+        // confirms only private merchant state after authenticated payment lookup.
+        "PrivatePilotAccessController.Bootstrap", "PrivatePilotStoreController.Logout", "PrivatePilotStoreController.Webhook",
     ];
 
     private static readonly Type[] AtributosEscritura =

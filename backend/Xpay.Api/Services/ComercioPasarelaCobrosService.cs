@@ -40,6 +40,14 @@ public sealed class ComercioPasarelaCobrosService(
         ExigirComercioHabilitado(scope.IdComercioExistente);
     }
 
+    public void ExigirPuedeConfigurarIntegracion(ComercioScope scope)
+    {
+        ExigirPuedeCrearCobros(scope);
+        PasarelaPilotoEmisionPolicy.ExigirActor(config, scope);
+    }
+
+    public bool GatewayCompletoDisponible(ComercioScope scope) => PuedeEmitirCobros(scope);
+
     private void ExigirComercioHabilitado(long? comercio)
     {
         if(!ComerciosHabilitados(config).Any(x=>x==comercio))throw new PasarelaNoDisponibleException();
@@ -100,6 +108,7 @@ public sealed class ComercioPasarelaCobrosService(
     {
         scope = await RevalidarAsync(scope, ct); control.ExigirInterruptor();
         ExigirPuedeCrearCobros(scope);
+        PasarelaPilotoEmisionPolicy.ExigirActor(config, scope);
         var normalized = Normalizar(req);
         if (idempotencyKey == Guid.Empty) throw new ArgumentException("Conserva un identificador de solicitud válido.");
         var sede = await ResolverSedeAsync(scope, normalized.IdEstablecimiento, ct);
@@ -113,6 +122,13 @@ public sealed class ComercioPasarelaCobrosService(
         PasarelaCobro row;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
+            // One lock for the dedicated integration bounds direct API calls across orders/instances.
+            // Historical intent replays below return before the new-emission switch/quota check.
+            if (PasarelaPilotoEmisionPolicy.EsPrivado(config))
+            {
+                if (await AppLockHelper.AdquirirAsync(db, $"XPAY:PASARELA:PILOTO:{config[PasarelaPilotoEmisionPolicy.Prefix + "INTEGRATION_ID"]}", ct) < 0)
+                    throw new IdempotencyUnavailableException("La prueba está preparando un pedido.");
+            }
             if(idIntegracion.HasValue)
             {
                 var orderHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized.ReferenciaPedido)));
@@ -128,6 +144,9 @@ public sealed class ComercioPasarelaCobrosService(
                 if (!CryptographicOperations.FixedTimeEquals(row.RequestHash, hash)) throw new IdempotencyConflictException("La solicitud ya se utilizó con otros datos.");
                 await tx.CommitAsync(ct); return await RespuestaAsync(row, ct);
             }
+            var maximoPiloto = await ExigirSolicitudPilotoAsync(scope, normalized, idIntegracion, idempotencyKey, ct);
+            if (maximoPiloto > 0 && await db.PasarelaCobros.CountAsync(x => x.IdIntegracion == idIntegracion, ct) >= maximoPiloto)
+                throw new PasarelaNoDisponibleException();
             if(idIntegracion.HasValue&&await db.PasarelaCobros.AsNoTracking().AnyAsync(x=>x.IdIntegracion==idIntegracion
                 && x.ReferenciaPedido==normalized.ReferenciaPedido,ct))
                 throw new IdempotencyConflictException("El pedido ya tiene un cobro. Consulta la solicitud original antes de continuar.");
@@ -181,6 +200,17 @@ public sealed class ComercioPasarelaCobrosService(
         var hash = HashToken(token);
         var row = await db.PasarelaCobros.AsNoTracking().SingleOrDefaultAsync(x => x.TokenHash == hash, ct);
         if (row is null) return null;
+        // The private order is committed before creating its bank QR. This durable
+        // boundary survives flag changes, run rotation, and an exposed merchant CheckoutUrl.
+        // Missing migration 065 must fail closed; never catch it and expose the QR.
+        if (row.IdIntegracion.HasValue && await db.Database.SqlQuery<int>($"""
+            SELECT CAST(CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.pasarela_piloto_pedidos p
+                JOIN dbo.pasarela_integraciones i ON i.id_publico=p.Integracion
+                WHERE i.id_integracion={row.IdIntegracion.Value} AND i.id_comercio={row.IdComercio}
+                  AND p.Comercio={row.IdComercio} AND p.Referencia={row.ReferenciaPedido}
+            ) THEN 1 ELSE 0 END AS int) AS [Value]
+            """).SingleAsync(ct) == 1) return null;
         var pago = await ObtenerPagoAsync(row.IdPago, ct); var estado = EstadoVisible(row);
         return new(row.IdPublico, row.ComercioNombre, row.ReferenciaPedido, row.Descripcion,
             row.Monto, row.Moneda, estado, estado == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), pago,
@@ -223,6 +253,7 @@ public sealed class ComercioPasarelaCobrosService(
         // never historical totals or receipts, and require no provider lookup.
         try
         {
+            if (PasarelaPilotoEmisionPolicy.EsPrivado(config)) return false;
             ExigirPuedeCrearCobros(scope);
             if(!control.EstaHabilitado())return false;
             _=CheckoutBase();return true;
@@ -248,6 +279,7 @@ public sealed class ComercioPasarelaCobrosService(
     {
         scope = await RevalidarAsync(scope, ct); control.ExigirInterruptor();
         ExigirPuedeCrearCobros(scope);
+        PasarelaPilotoEmisionPolicy.ExigirQrFijoPermitido(config);
         if (key == Guid.Empty) throw new ArgumentException("Conserva un identificador de solicitud válido.");
         var nombre = Texto(req.Nombre, 120, true)!; var sede = await ResolverSedeAsync(scope, req.IdEstablecimiento, ct);
         var hash = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { Nombre = nombre, IdEstablecimiento = sede }));
@@ -296,7 +328,12 @@ public sealed class ComercioPasarelaCobrosService(
         var row = await db.PasarelaCobros.AsNoTracking().SingleAsync(x => x.IdCobro == id, ct);
         try
         {
+            var actor = await ResolverScopeAsync(row.IdUsuarioCreador, ct);
+            ExigirPuedeCrearCobros(actor);
+            var request = new CrearCobroPasarelaRequest(row.Monto, row.ReferenciaPedido, RetornoUrl: row.RetornoUrl);
+            await ExigirSolicitudPilotoAsync(actor, request, row.IdIntegracion, row.IdempotencyKey, ct);
             var destination=await VerificarDestinoAsync(http,accounts,row.PassportKeyId, row.PassportAccountId, row.PassportCustomerId, ct);
+            await ExigirSolicitudPilotoAsync(actor, request, row.IdIntegracion, row.IdempotencyKey, ct);
             var result = await qr.CreateQrCodeAsync(RequestQr(row.ReferenciaQr, row.PassportKeyId, row.PassportCustomerId, row.Monto,row.IdIntegracion.HasValue), ct);
             ValidarQr(result, row.ReferenciaQr, row.PassportKeyId, row.PassportCustomerId, row.Monto,row.IdIntegracion.HasValue);
             await ValidarContenidoQrAsync(qr,result,row.ReferenciaQr,row.PassportCustomerId,row.Monto,destination,ct,row.IdIntegracion.HasValue);
@@ -318,6 +355,27 @@ public sealed class ComercioPasarelaCobrosService(
             actual.ActualizadoUtc = DateTime.UtcNow; await db.SaveChangesAsync(timeout.Token); await tx.CommitAsync(timeout.Token);
             if (ct.IsCancellationRequested) throw;
         }
+    }
+
+    private async Task<int> ExigirSolicitudPilotoAsync(ComercioScope scope, CrearCobroPasarelaRequest request,
+        long? integrationId, Guid intento, CancellationToken ct)
+    {
+        if (!PasarelaPilotoEmisionPolicy.EsPrivado(config)) return 0;
+        var integration = integrationId.HasValue
+            ? await db.PasarelaIntegraciones.AsNoTracking().SingleOrDefaultAsync(x => x.IdIntegracion == integrationId, ct) : null;
+        var maximum = PasarelaPilotoEmisionPolicy.ExigirSolicitud(config, scope, request, integration, DateTimeOffset.UtcNow);
+        // Direct API-key holders cannot mint a public checkout merely by inventing
+        // a PILOT-shaped reference. The private store must have committed this order first.
+        var owned = await db.Database.SqlQuery<int>($"""
+            SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.pasarela_piloto_pedidos p
+                WHERE p.Integracion={integration!.IdPublico} AND p.Comercio={scope.IdComercioExistente!.Value}
+                  AND p.RunId={Guid.Parse(config[PasarelaPilotoEmisionPolicy.Prefix + "RUN_ID"]!)}
+                  AND p.IdUsuario={scope.IdUsuario} AND p.Referencia={request.ReferenciaPedido}
+                  AND p.Monto={request.Monto} AND p.Intento={intento} AND p.Estado='CREATING'
+            ) THEN 1 ELSE 0 END AS int) AS [Value]
+            """).SingleAsync(ct);
+        if (owned != 1) throw new UnauthorizedAccessException("El pedido privado no fue autorizado por la tienda.");
+        return maximum;
     }
 
     private async Task GenerarFijoAsync(long id, CancellationToken ct)

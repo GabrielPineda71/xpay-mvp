@@ -18,6 +18,7 @@ import { VentasQrListPage } from './pages/VentasQrListPage.tsx';
 import { LedgerTransaccionesListPage } from './pages/LedgerTransaccionesListPage.tsx';
 import { UserWalletPage } from './pages/UserWalletPage.tsx';
 import { MiComercioPage } from './pages/MiComercioPage.tsx';
+import { PilotoTiendaPage } from './pages/PilotoTiendaPage.tsx';
 import { CobrarPage } from './pages/comercio/CobrarPage.tsx';
 import { CobrosPage } from './pages/comercio/CobrosPage.tsx';
 import { IntegracionesPage } from './pages/comercio/IntegracionesPage.tsx';
@@ -135,6 +136,7 @@ export default function App() {
               {/* Comercio routes */}
               <Route element={<RequireView allowedViews={['comercio']} />}>
                 <Route path="mi-comercio" element={<MiComercioPage />} />
+                <Route path="piloto/tienda" element={<PilotoTiendaPage />} />
                 <Route path="comercio/cobrar" element={<CobrarPage />} />
                 <Route path="comercio/cobros" element={<CobrosPage />} />
                 <Route element={<RequireRolComercio allowedRoles={['ADMIN_COMERCIO']} />}>

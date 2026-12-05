@@ -37,7 +37,8 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
     internal void TrackPaymentId(string id)=>PaymentIdsTracked.TryAdd(id,0);
     internal IDataProtectionProvider Protection { get; } = new EphemeralDataProtectionProvider();
     internal ControlOperacionesFinancieras Control => ControlesFinancierosPrueba.Habilitado();
-    internal IConfiguration Config => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+    internal IConfiguration? ConfigOverride { get; set; }
+    internal IConfiguration Config => ConfigOverride ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
     {
         [ComercioPasarelaCobrosService.FeatureFlag] = EmissionEnabled ? "true" : "false",
         ["XPAY_PASARELA_COMERCIOS_HABILITADOS"] = Comercio.ToString(System.Globalization.CultureInfo.InvariantCulture),

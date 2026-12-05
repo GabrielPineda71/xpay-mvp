@@ -5,9 +5,14 @@ import { resumenCobros, type FiltrosCobros } from '../../api/pasarela.ts';
 import { useConsultaPasarela } from '../../hooks/useConsultaPasarela.ts';
 import { fmtMoney } from '../../utils.ts';
 import { ActualizarCobro } from './PasarelaUi.tsx';
+import { usePasarelaCompleta } from '../../hooks/usePasarelaCompleta.ts';
 
 interface ResumenXpay { saldoDisponible: number; totalVentas: number; valorTotalVentas: number; }
 export function PasarelaResumen({ filtros = {}, compacto = false }: { filtros?: FiltrosCobros; compacto?: boolean }) {
+  const available = usePasarelaCompleta();
+  return available ? <PasarelaResumenHabilitado filtros={filtros} compacto={compacto} /> : null;
+}
+function PasarelaResumenHabilitado({ filtros = {}, compacto = false }: { filtros?: FiltrosCobros; compacto?: boolean }) {
   const { user } = useAuth();
   const actor = `${user?.idUsuario}:${user?.idPersona}`;
   const banco = useConsultaPasarela(`${actor}:resumen:${JSON.stringify(filtros)}`, () => resumenCobros(filtros), { enabled: !!user, poll: true });

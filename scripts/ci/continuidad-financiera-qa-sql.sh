@@ -46,6 +46,14 @@ for migration in database/[0-9][0-9][0-9]_*.sql; do
     if [[ "${migration##*/}" == '008_seed_qa_dataset.sql' ]]; then
         echo 'Aplicando fixture CI sintetico en lugar del seed QA historico'
         "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i scripts/ci/ci_admin_xpay_fixture.sql
+    elif [[ "${migration##*/}" == '065_pasarela_piloto_privado.sql' ]]; then
+        # Explicit context, same sqlcmd connection. Only this synthetic CI loader opts in.
+        pilot_ci_script="$(mktemp)"
+        trap 'rm -f "$pilot_ci_script"' EXIT
+        printf "EXEC sys.sp_set_session_context @key=N'XPAY_PRIVATE_PILOT_DDL', @value=N'XPAY_CONTINUIDAD_QA';\n:r %s\n" "$migration" > "$pilot_ci_script"
+        "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i "$pilot_ci_script"
+        rm -f "$pilot_ci_script"
+        trap - EXIT
     else
         echo "Aplicando ${migration##*/} en contenedor QA"
         "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i "$migration"

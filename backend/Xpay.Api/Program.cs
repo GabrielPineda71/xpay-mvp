@@ -1,3 +1,4 @@
+using Xpay.Api.PrivatePilotTienda;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.RateLimiting;
@@ -119,6 +120,7 @@ builder.Services.AddScoped<IPasarelaNotificacionWriter,PasarelaNotificacionWrite
 builder.Services.AddScoped<PasarelaNotificacionWorker>();
 builder.Services.AddHostedService<PasarelaNotificacionRunner>();
 // Isolated QA demonstration merchant. Default OFF; no database/network work unless all QA guards pass.
+builder.Services.AddPrivatePilotTienda(builder.Configuration);
 builder.Services.AddSingleton<Xpay.Api.DemoTienda.QaDemoTiendaPolicy>();
 builder.Services.AddDbContext<Xpay.Api.DemoTienda.QaDemoStoreDbContext>(o=>o.UseSqlServer(builder.Configuration.GetConnectionString("XpayConnection")));
 builder.Services.AddHttpClient<Xpay.Api.DemoTienda.IQaDemoPasarelaClient,Xpay.Api.DemoTienda.QaDemoPasarelaClient>()

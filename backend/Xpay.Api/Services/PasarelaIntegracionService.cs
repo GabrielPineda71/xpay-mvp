@@ -67,7 +67,7 @@ public sealed class PasarelaIntegracionService(XpayDbContext db, IDataProtection
     {
         var scope = await RequireAdminAsync(uid, ct);
         RequireEnabled();
-        cobros.ExigirPuedeCrearCobros(scope);
+        cobros.ExigirPuedeConfigurarIntegracion(scope);
         var name = request.Nombre?.Trim() ?? "";
         if (name.Length is < 2 or > 100 || name.Any(char.IsControl)
             || request.TiendaOrigen?.Length > 500 || request.CallbackPath?.Length > 500)
@@ -99,7 +99,7 @@ public sealed class PasarelaIntegracionService(XpayDbContext db, IDataProtection
     {
         var row = await OwnAsync(uid, id, ct);
         RequireEnabled();
-        cobros.ExigirPuedeCrearCobros(await RequireAdminAsync(uid, ct));
+        cobros.ExigirPuedeConfigurarIntegracion(await RequireAdminAsync(uid, ct));
         if (row.Estado == "REVOKED") throw new InvalidOperationException("La integración está revocada.");
         if (row.Estado == "ACTIVE") return ToResponse(row);
         var secret = Unprotect(row);

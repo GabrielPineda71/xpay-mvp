@@ -88,6 +88,11 @@ jobs:
           dotnet restore backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj
           dotnet build backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj --no-restore --configuration Release
 
+      - name: Probar recuperacion de tienda privada sin red ni datos reales
+        run: |
+          node --test scripts/ci/private-pilot-store-browser.test.cjs
+          node --test backend/Xpay.Api.Tests/PrivatePilotTienda/store.test.cjs
+
       # These assertions intentionally remain RED if a financial invariant fails.
       # Do not add continue-on-error, invert assertions, or turn failure into PASS.
       - name: Probar continuidad y cortes de respuesta (SQL real, clientes falsos)

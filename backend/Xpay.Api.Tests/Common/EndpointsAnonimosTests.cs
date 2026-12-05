@@ -36,6 +36,8 @@ public class EndpointsAnonimosTests
         "GET qa-demo-tienda/api/intentos/{intento:guid}",
         "GET qa-demo-tienda/api/pedidos/{token}",
         "POST qa-demo-tienda/api/xpay/eventos",
+        // Authenticated private storefront; only the HMAC machine protocol is anonymous.
+        "POST piloto-tienda/api/xpay/eventos",
         "GET health",
         "POST api/auth/login",
         "POST api/auth/recuperar-clave",

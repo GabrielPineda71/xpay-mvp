@@ -14,6 +14,9 @@ namespace Xpay.Api.Controllers;
 [Route("api/comercio/pasarela")]
 public sealed class ComercioPasarelaController(ComercioPasarelaCobrosService service) : ControllerBase
 {
+    [HttpGet("capacidades")]
+    public Task<IActionResult> Capacidades(CancellationToken ct) => Ejecutar(scope =>
+        Task.FromResult<object?>(new { fullGatewayAvailable = service.GatewayCompletoDisponible(scope) }), ct);
     [HttpPost("cobros")]
     [OperacionFinanciera]
     public Task<IActionResult> Crear(CrearCobroPasarelaRequest request, CancellationToken ct) =>

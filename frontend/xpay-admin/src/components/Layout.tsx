@@ -9,6 +9,7 @@ import { WalletPrimerIngreso } from './wallet/WalletPrimerIngreso.tsx';
 import { BrandMark } from './BrandMark.tsx';
 import { perfilSesionVisible } from '../auth/sessionDisplay.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
+import { usePasarelaCompleta } from '../hooks/usePasarelaCompleta.ts';
 import './profile/PreparacionWalletSection.css';
 
 function getApiLabel(): string {
@@ -32,6 +33,7 @@ export function Layout() {
   // la vista coarse ('comercio'). enabled=false fuera de esa vista para no
   // llamar /api/comercio/mi-scope sin el rol global COMERCIO.
   const { scope: comercioScope } = useComercioScope(view === 'comercio');
+  const pasarelaCompleta = usePasarelaCompleta(view === 'comercio');
 
   function handleLogout() {
     logout();
@@ -175,9 +177,11 @@ export function Layout() {
           {view === 'comercio' && (
             <>
               <Link to="/mi-comercio">Mi Comercio</Link>
-              <Link to="/comercio/cobrar">Cobrar con QR</Link>
-              <Link to="/comercio/cobros">Mis cobros</Link>
-              {comercioScope?.rolComercio === 'ADMIN_COMERCIO' && <Link to="/comercio/integraciones">Integraciones</Link>}
+              {pasarelaCompleta && <>
+                <Link to="/comercio/cobrar">Cobrar con QR</Link>
+                <Link to="/comercio/cobros">Mis cobros</Link>
+                {comercioScope?.rolComercio === 'ADMIN_COMERCIO' && <Link to="/comercio/integraciones">Integraciones</Link>}
+              </>}
               {comercioScope && ['CAJERO', 'ADMIN_SEDE_COMERCIO'].includes(comercioScope.rolComercio) && (
                 <Link to="/comercio/mi-caja">Mi Caja</Link>
               )}

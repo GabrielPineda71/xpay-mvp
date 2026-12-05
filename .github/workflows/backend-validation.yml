@@ -76,6 +76,12 @@ jobs:
               echo "--- Ejecutando fixture CI en lugar de 008_seed_qa_dataset.sql ---"
               sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
                 -i scripts/ci/ci_admin_xpay_fixture.sql
+            elif [ "$base" = "065_pasarela_piloto_privado.sql" ]; then
+              # Explicit opt-in confined to this fresh synthetic SQL container/connection.
+              pilot_ci_script="$(mktemp)"
+              printf "EXEC sys.sp_set_session_context @key=N'XPAY_PRIVATE_PILOT_DDL', @value=N'XPAY_MVP';\n:r %s\n" "$migration" > "$pilot_ci_script"
+              sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C -i "$pilot_ci_script"
+              rm -f "$pilot_ci_script"
             else
               echo "--- Ejecutando $base ---"
               sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \

@@ -12,5 +12,11 @@ public static class RequestPathPrivacy
                 ? "/qa-demo-tienda/api/pedidos/[REDACTED]"
             : path.StartsWithSegments("/qa-demo-tienda/api/intentos",StringComparison.OrdinalIgnoreCase)
                 ? "/qa-demo-tienda/api/intentos/[REDACTED]"
+            : path.StartsWithSegments("/piloto-tienda/pedido",StringComparison.OrdinalIgnoreCase)
+                ? "/piloto-tienda/pedido/[REDACTED]"
+            : path.StartsWithSegments("/piloto-tienda/api/pedidos",StringComparison.OrdinalIgnoreCase)
+                ? "/piloto-tienda/api/pedidos/[REDACTED]"
+            : path.StartsWithSegments("/piloto-tienda/api/intentos",StringComparison.OrdinalIgnoreCase)
+                ? "/piloto-tienda/api/intentos/[REDACTED]"
             : path.Value ?? string.Empty;
 }
