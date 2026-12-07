@@ -4,6 +4,7 @@ import { get, post, put } from '../api/client.ts';
 import { fmtDate, fmtMoney } from '../utils.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { VincularEmpleadoUsuario } from '../components/VincularEmpleadoUsuario.tsx';
+import { AccesosEmpresaSection } from '../components/AccesosNegocioAdmin.tsx';
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -868,28 +869,7 @@ export function LibranzaConveniosAdminPage() {
           </div>
           {loadingEmp && <p>Cargando...</p>}
 
-          {/* Form asociar usuario */}
-          <div style={{ background:'#f7fafc', border:'1px solid #e2e8f0', borderRadius:'8px', padding:'1rem 1.25rem', marginBottom:'1.25rem' }}>
-            <h4 style={{ margin:'0 0 0.75rem' }}>Asociar usuario al convenio</h4>
-            <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr auto', gap:'0.75rem', alignItems:'flex-end', flexWrap:'wrap' }}>
-              <label style={{ display:'block' }}>
-                <span style={{ fontSize:'0.83rem', fontWeight:600, display:'block', marginBottom:'0.2rem' }}>ID usuario *</span>
-                <input type="number" value={newUsuario.idUsuario}
-                  onChange={e => setNewUsuario(p=>({...p, idUsuario: e.target.value}))}
-                  placeholder="ej: 12"
-                  style={{ width:'100%', padding:'0.4rem 0.6rem', border:'1px solid #cbd5e0', borderRadius:'4px', fontSize:'0.9rem' }} />
-              </label>
-              <label style={{ display:'block' }}>
-                <span style={{ fontSize:'0.83rem', fontWeight:600, display:'block', marginBottom:'0.2rem' }}>Rol empresa</span>
-                <select value={newUsuario.rolEmpresa}
-                  onChange={e => setNewUsuario(p=>({...p, rolEmpresa: e.target.value}))}
-                  style={{ width:'100%', padding:'0.4rem 0.6rem', border:'1px solid #cbd5e0', borderRadius:'4px', fontSize:'0.9rem' }}>
-                  {['ADMIN_EMPRESA','OPERADOR_EMPRESA','CONSULTA_EMPRESA'].map(r => <option key={r} value={r}>{r}</option>)}
-                </select>
-              </label>
-              {btn(savingUsuario ? 'Guardando...' : 'Asociar', asociarUsuario, 'primary', savingUsuario)}
-            </div>
-          </div>
+          <AccesosEmpresaSection key={selected.idConvenio} convenio={selected} />
 
           {usuariosEmp.length === 0 && !loadingEmp && <div className="empty">Sin usuarios asociados.</div>}
           {usuariosEmp.length > 0 && (

@@ -112,6 +112,12 @@ IF NOT EXISTS (SELECT 1 FROM usuarios WHERE usuario = 'ci_cajero_vigente')
     INSERT INTO usuarios (id_persona, usuario, password_hash, estado)
     SELECT p.id_persona, 'ci_cajero_vigente', '$2a$11$3Auw4dUtfPN.T2lXkFg1.O5jDnoyGvXHM.gsuylH3tEihTzk/e4ke', 'ACTIVO'
     FROM personas p WHERE p.tipo_documento='CC' AND p.numero_documento = '999000015';
+
+-- Prueba de operadores empresariales legados con correo ya confirmado.
+-- Sólo cuentas sintéticas de este fixture: no KYC ni Wallet personal.
+UPDATE usuarios SET email_verificado=1
+WHERE usuario IN ('ci_cajero_comercio','ci_admin_sede_comercio','ci_admin_comercio',
+                  'ci_cajero_ambiguo','ci_cajero_vencimiento','ci_cajero_vigente');
 GO
 
 -- ── Rol JWT "COMERCIO" (gate de [Authorize(Roles="COMERCIO")]) para los 6 ──
@@ -129,12 +135,16 @@ GO
 -- las variables T-SQL no cruzan límites de batch; $(ID_COMERCIO), al ser
 -- una variable de scripting de sqlcmd, sí persiste y se reevalúa igual).
 DECLARE @idComercioExistente BIGINT = $(ID_COMERCIO);
+DECLARE @hoyColombia DATE=CONVERT(DATE,DATEADD(HOUR,-5,SYSUTCDATETIME()));
 
 IF NOT EXISTS (SELECT 1 FROM comercios_aliados WHERE nit = '900999001-1')
     INSERT INTO comercios_aliados
-        (id_comercio_existente, razon_social, nombre_comercial, nit, tipo_persona, estado)
+        (id_comercio_existente, razon_social, nombre_comercial, nit, tipo_persona, estado, fecha_inicio_convenio, fecha_fin_convenio)
     VALUES
-        (@idComercioExistente, 'CI Fixture Comercio Aliado SAS', 'CI Fixture Comercio', '900999001-1', 'JURIDICA', 'ACTIVO');
+        (@idComercioExistente, 'CI Fixture Comercio Aliado SAS', 'CI Fixture Comercio', '900999001-1', 'JURIDICA', 'ACTIVO',DATEADD(DAY,-1,@hoyColombia),DATEADD(YEAR,1,@hoyColombia));
+UPDATE comercios_aliados
+SET fecha_inicio_convenio=DATEADD(DAY,-1,@hoyColombia),fecha_fin_convenio=DATEADD(YEAR,1,@hoyColombia)
+WHERE nit='900999001-1' AND nombre_comercial='CI Fixture Comercio';
 GO
 
 DECLARE @idComercioAliado BIGINT = (SELECT id_comercio_aliado FROM comercios_aliados WHERE nit = '900999001-1');
@@ -164,7 +174,7 @@ DECLARE @idEstablecimiento BIGINT = (SELECT id_establecimiento FROM comercio_est
 DECLARE @idEstablecimientoSinHora BIGINT = (SELECT id_establecimiento FROM comercio_establecimientos WHERE id_comercio_aliado = @idComercioAliado2 AND nombre_establecimiento = 'CI Fixture Sede Sin Override Hora');
 DECLARE @idComercioExistente2 BIGINT = $(ID_COMERCIO);
 
--- ── comercio_usuarios — un scope por usuario, salvo ci_cajero_ambiguo (2) ──
+-- ── comercio_usuarios — inicialmente un scope activo por usuario ──
 INSERT INTO comercio_usuarios (id_comercio_aliado, id_comercio_existente, id_establecimiento, id_usuario, rol_comercio, estado)
 SELECT @idComercioAliado2, @idComercioExistente2, @idEstablecimiento, u.id_usuario, 'CAJERO', 'ACTIVO'
 FROM usuarios u WHERE u.usuario = 'ci_cajero_comercio'
@@ -181,16 +191,18 @@ SELECT @idComercioAliado2, @idComercioExistente2, NULL, u.id_usuario, 'ADMIN_COM
 FROM usuarios u WHERE u.usuario = 'ci_admin_comercio'
   AND NOT EXISTS (SELECT 1 FROM comercio_usuarios cu WHERE cu.id_usuario = u.id_usuario AND cu.rol_comercio='ADMIN_COMERCIO');
 
--- ci_cajero_ambiguo — DOS filas ACTIVAS a propósito (dispara ScopeComercioAmbiguoException).
+-- ci_cajero_ambiguo inicia con un solo ámbito para login y PIN legítimos.
+-- La prueba HTTP activa la segunda fila después: ni login nuevo ni JWT previo
+-- deben operar con una pertenencia ambigua.
 INSERT INTO comercio_usuarios (id_comercio_aliado, id_comercio_existente, id_establecimiento, id_usuario, rol_comercio, estado)
 SELECT @idComercioAliado2, @idComercioExistente2, @idEstablecimiento, u.id_usuario, 'CAJERO', 'ACTIVO'
 FROM usuarios u WHERE u.usuario = 'ci_cajero_ambiguo'
   AND (SELECT COUNT(*) FROM comercio_usuarios cu WHERE cu.id_usuario = u.id_usuario AND cu.estado='ACTIVO') < 1;
 
 INSERT INTO comercio_usuarios (id_comercio_aliado, id_comercio_existente, id_establecimiento, id_usuario, rol_comercio, estado)
-SELECT @idComercioAliado2, @idComercioExistente2, @idEstablecimiento, u.id_usuario, 'CAJERO', 'ACTIVO'
+SELECT @idComercioAliado2, @idComercioExistente2, @idEstablecimiento, u.id_usuario, 'CAJERO', 'INACTIVO'
 FROM usuarios u WHERE u.usuario = 'ci_cajero_ambiguo'
-  AND (SELECT COUNT(*) FROM comercio_usuarios cu WHERE cu.id_usuario = u.id_usuario AND cu.estado='ACTIVO') < 2;
+  AND (SELECT COUNT(*) FROM comercio_usuarios cu WHERE cu.id_usuario = u.id_usuario) < 2;
 
 -- ci_cajero_vencimiento / ci_cajero_vigente — sede sin override de hora.
 INSERT INTO comercio_usuarios (id_comercio_aliado, id_comercio_existente, id_establecimiento, id_usuario, rol_comercio, estado)

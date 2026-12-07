@@ -73,6 +73,7 @@ public class AuthService
             throw new CredencialesInvalidasException();
         }
 
+        var contextoNegocio = await SeguridadAccesoNegocio.ValidarIngresoAsync(_db, usuario.IdUsuario);
         usuario.IntentosFallidos = 0;
         usuario.UltimoIngreso    = DateTime.UtcNow;
         await _db.SaveChangesAsync();
@@ -94,7 +95,7 @@ public class AuthService
             Token     = token,
             RequiereCambioClave = usuario.RequiereCambioClave,
             EsUsuarioEmpresa    = await EsUsuarioEmpresaAsync(usuario.IdUsuario),
-            RequierePerfil      = await RegistroPublicoService.EsCuentaLimitadaAsync(_db, usuario.IdUsuario)
+            RequierePerfil      = contextoNegocio is null && await RegistroPublicoService.EsCuentaLimitadaAsync(_db, usuario.IdUsuario)
         };
     }
 
@@ -125,6 +126,7 @@ public class AuthService
     {
         var usuario = await _db.Usuarios.FindAsync(idUsuario)
             ?? throw new KeyNotFoundException("Usuario no encontrado.");
+        var contextoNegocio = await SeguridadAccesoNegocio.ValidarIngresoAsync(_db, idUsuario);
 
         if (request.ClaveNueva != request.ConfirmacionClaveNueva)
             throw new InvalidOperationException("La contraseña nueva y su confirmación no coinciden.");
@@ -164,7 +166,7 @@ public class AuthService
             Token     = token,
             RequiereCambioClave = usuario.RequiereCambioClave,
             EsUsuarioEmpresa    = await EsUsuarioEmpresaAsync(usuario.IdUsuario),
-            RequierePerfil      = await RegistroPublicoService.EsCuentaLimitadaAsync(_db, usuario.IdUsuario)
+            RequierePerfil      = contextoNegocio is null && await RegistroPublicoService.EsCuentaLimitadaAsync(_db, usuario.IdUsuario)
         };
     }
 
@@ -192,6 +194,7 @@ public class AuthService
     {
         var usuario = await _db.Usuarios.FindAsync(idUsuario)
             ?? throw new KeyNotFoundException("Usuario no encontrado.");
+        await SeguridadAccesoNegocio.ValidarIngresoAsync(_db, idUsuario);
 
         if (!BCrypt.Net.BCrypt.Verify(request.ClaveActual, usuario.PasswordHash))
             throw new InvalidOperationException("La contraseña actual no coincide.");

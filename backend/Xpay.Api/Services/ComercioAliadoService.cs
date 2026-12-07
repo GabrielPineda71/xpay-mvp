@@ -331,8 +331,11 @@ public class ComercioAliadoService
         return ToUsuarioSolicitadoResponse(u);
     }
 
-    public async Task<UsuarioSolicitadoResponse> ActualizarUsuarioSolicitadoAsync(long idUsuarioSolicitado, ActualizarUsuarioSolicitadoRequest req, long adminId)
+    public Task<UsuarioSolicitadoResponse> ActualizarUsuarioSolicitadoAsync(long idUsuarioSolicitado, ActualizarUsuarioSolicitadoRequest req, long adminId)
+        => SeguridadAccesoNegocio.EdicionPermisosLegadaAsync(_db, () => ActualizarUsuarioSolicitadoCoreAsync(idUsuarioSolicitado, req, adminId));
+    private async Task<UsuarioSolicitadoResponse> ActualizarUsuarioSolicitadoCoreAsync(long idUsuarioSolicitado, ActualizarUsuarioSolicitadoRequest req, long adminId)
     {
+        await SeguridadAccesoNegocio.ExigirSolicitudNoTipadaAsync(_db, idUsuarioSolicitado);
         var u = await _db.ComercioUsuariosSolicitados.FindAsync(idUsuarioSolicitado)
             ?? throw new KeyNotFoundException($"Usuario solicitado {idUsuarioSolicitado} no encontrado.");
         if (!string.IsNullOrWhiteSpace(req.Nombres))      u.Nombres       = req.Nombres.Trim();

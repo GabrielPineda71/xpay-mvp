@@ -65,7 +65,7 @@ public sealed class AuthLoginEsUsuarioEmpresaSqlTests
         {
             IdPersona = persona.IdPersona, NombreUsuario = $"d10_emp_{sufijo}",
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(Clave),
-            Estado = EstadosUsuario.Activo, FechaCreacion = ahora,
+            Estado = EstadosUsuario.Activo, EmailVerificado = true, FechaCreacion = ahora,
         };
         ctx.Usuarios.Add(usuario);
         await ctx.SaveChangesAsync();
@@ -78,7 +78,7 @@ public sealed class AuthLoginEsUsuarioEmpresaSqlTests
                 NombreEmpresa = $"Conv d10 {sufijo}",
                 Nit = $"9{(uint)Guid.NewGuid().GetHashCode() % 100_000_000:D8}",
                 Estado = "ACTIVO", PeriodicidadPago = "MENSUAL", PorcentajeMaximoCupo = 30m,
-                FechaInicio = ahora, CreatedAt = ahora,
+                FechaInicio = ColombiaTime.DesdeUtc(ahora).Date.AddDays(-1), CreatedAt = ahora,
             };
             ctx.LibranzaEmpresasConvenio.Add(convenio);
             await ctx.SaveChangesAsync();

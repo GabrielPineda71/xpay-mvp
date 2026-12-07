@@ -40,6 +40,11 @@ public class AuthController : ControllerBase
             _audit.LogLoginSuccess(HttpContext, usuario);
             return Ok(new { success = true, data });
         }
+        catch (CorreoNegocioPendienteException)
+        {
+            _audit.LogLoginFailure(HttpContext, usuario, "business_email_pending");
+            return StatusCode(403, new { success = false, codigo = "CORREO_NEGOCIO_PENDIENTE", message = CorreoNegocioPendienteException.MensajePublico });
+        }
         catch (CredencialesInvalidasException)
         {
             // P0-B3 — mensaje público fijo, nunca el texto de la excepción.

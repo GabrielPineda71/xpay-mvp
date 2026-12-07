@@ -21,6 +21,10 @@ public class EndpointsAnonimosTests
         "GET api/usuarios/registro/configuracion",
         "GET api/version",
         "GET health",
+        // Only purpose-isolated invitation lookup and owner acceptance.
+        // No account or scope can be created from these public actions.
+        "POST api/accesos-negocio/invitacion/consultar",
+        "POST api/accesos-negocio/invitacion/aceptar",
         "POST api/auth/login",
         "POST api/auth/recuperar-clave",
         "POST api/auth/restablecer-clave",

@@ -25,6 +25,14 @@ public sealed class BloqueoFinancieroArquitecturaTests
         "RecuperacionClaveController.SolicitarRecuperacion", "RecuperacionClaveController.RestablecerClave",
         "RegistroPublicoController.Registrar", "RegistroPublicoController.VerificarEmail",
         "RegistroPublicoController.ReenviarVerificacion",
+        // Business operator invitations: typed login, own password, verified
+        // email, scoped permissions and audit. No personal Wallet, KYC, funds,
+        // movements, ledger or financial obligations are created here.
+        "AdminAccesosNegocioController.InvitarComercio", "AdminAccesosNegocioController.ReenviarComercio",
+        "AdminAccesosNegocioController.DesactivarComercio", "AdminAccesosNegocioController.ReactivarComercio",
+        "AdminAccesosNegocioController.InvitarEmpresa", "AdminAccesosNegocioController.ReenviarEmpresa",
+        "AdminAccesosNegocioController.DesactivarEmpresa", "AdminAccesosNegocioController.ReactivarEmpresa",
+        "AccesosNegocioController.Consultar", "AccesosNegocioController.Aceptar",
         "UsuariosController.RegistrarInicial", "UsuariosController.RegistrarUsuarioFinal",
         "UsuariosController.ActualizarMiPerfil",
         // Declaración propia auditada: completa solo el apellido faltante,

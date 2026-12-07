@@ -525,6 +525,7 @@ public class UsuarioAdminService
     // formas, pero esta lógica evita depender de esa excepción).
     public async Task<UsuarioAdminDetalleDto> AsignarRolAsync(long idUsuario, long idAdmin, string rolCodigo, string? observacionCruda)
     {
+        await SeguridadAccesoNegocio.ExigirUsuarioNoTipadoAsync(_db, idUsuario);
         var observacion = NormalizarObservacion(observacionCruda);
 
         if (idUsuario == idAdmin)
@@ -586,6 +587,7 @@ public class UsuarioAdminService
     // UPDATE de estado (conserva el historial de la asignación original).
     public async Task<UsuarioAdminDetalleDto> RevocarRolAsync(long idUsuario, long idRol, long idAdmin, string? observacionCruda)
     {
+        await SeguridadAccesoNegocio.ExigirUsuarioNoTipadoAsync(_db, idUsuario);
         var observacion = NormalizarObservacion(observacionCruda);
 
         if (idUsuario == idAdmin)

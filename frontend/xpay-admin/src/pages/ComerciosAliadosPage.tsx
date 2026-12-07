@@ -4,6 +4,7 @@ import { get, post, put, API_BASE_URL } from '../api/client.ts';
 import { fmtDate } from '../utils.ts';
 import { liquidarYRecuperar } from '../utils/recuperarLiquidacion.ts';
 import { HabilitarComercioOperativoSection } from '../components/comercio/HabilitarComercioOperativoSection.tsx';
+import { InvitarAdministradorComercio } from '../components/AccesosNegocioAdmin.tsx';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -78,6 +79,7 @@ interface UsuarioSolicitado {
   correo?: string;
   celular?: string;
   rolSolicitado: string;
+  idEstablecimiento?: number | null;
   estado: string;
   createdAt: string;
 }
@@ -790,7 +792,7 @@ export function ComerciosAliadosPage() {
               {btn('+ Agregar', () => { setFormUsr(emptyUsr()); setEditUsrId(null); setShowFormUsr(true); }, 'secondary')}
             </div>
             <p style={{ fontSize:'0.82rem', color:'#718096', marginTop:0 }}>
-              Solo registro. No se crean contraseñas ni credenciales en esta fase.
+              Registra el correo del administrador y envía su invitación. El titular confirmará el correo y elegirá su contraseña.
             </p>
             {showFormUsr && (
               <div style={{ ...formStyle, marginBottom:'1.5rem', background:'#f7fafc', padding:'1rem', borderRadius:'8px', border:'1px solid #e2e8f0' }}>
@@ -823,8 +825,10 @@ export function ComerciosAliadosPage() {
                         <td style={tdStyle}>{u.nombres}</td>
                         <td style={tdStyle}>{u.correo ?? '—'}</td>
                         <td style={tdStyle}><span className="badge badge-info">{u.rolSolicitado}</span></td>
-                        <td style={tdStyle}>{estadoBadge(u.estado)}</td>
+                        <td style={tdStyle}>Solicitud: {estadoBadge(u.estado)}</td>
                         <td style={tdStyle}>
+                          <InvitarAdministradorComercio comercio={selected} solicitud={u}
+                            nombreEstablecimiento={establecimientos.find(e => e.idEstablecimiento === u.idEstablecimiento)?.nombreEstablecimiento} />
                           <button className="btn-link" style={{ fontSize:'0.8rem' }} onClick={() => {
                             setFormUsr({ nombres: u.nombres, correo: u.correo ?? '', celular: u.celular ?? '', rolSolicitado: u.rolSolicitado, idEstablecimiento: '' });
                             setEditUsrId(u.idUsuarioSolicitado); setShowFormUsr(true);
