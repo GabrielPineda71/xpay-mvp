@@ -53,16 +53,16 @@ BEGIN TRY
  IF EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID('dbo.passport_breb_retiros') AND name='id_breb_llave' AND is_nullable=0)
     ALTER TABLE dbo.passport_breb_retiros ALTER COLUMN id_breb_llave BIGINT NULL;
  IF NOT EXISTS(SELECT 1 FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID('dbo.passport_breb_retiros') AND name='FK_breb_retiro_destino_scope')
-    ALTER TABLE dbo.passport_breb_retiros WITH CHECK ADD CONSTRAINT FK_breb_retiro_destino_scope
-      FOREIGN KEY(id_destino_operacion,id_wallet,tipo_sujeto,created_by_usuario) REFERENCES dbo.passport_breb_destinos_operacion(id_destino_operacion,id_wallet,tipo_sujeto,id_usuario_actor);
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.passport_breb_retiros WITH CHECK ADD CONSTRAINT FK_breb_retiro_destino_scope
+      FOREIGN KEY(id_destino_operacion,id_wallet,tipo_sujeto,created_by_usuario) REFERENCES dbo.passport_breb_destinos_operacion(id_destino_operacion,id_wallet,tipo_sujeto,id_usuario_actor);';
  IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID('dbo.passport_breb_retiros') AND name='CK_breb_retiro_destino_unico')
-    ALTER TABLE dbo.passport_breb_retiros WITH CHECK ADD CONSTRAINT CK_breb_retiro_destino_unico CHECK(
+    EXEC sys.sp_executesql N'ALTER TABLE dbo.passport_breb_retiros WITH CHECK ADD CONSTRAINT CK_breb_retiro_destino_unico CHECK(
       (id_breb_llave IS NOT NULL AND id_destino_operacion IS NULL) OR
       (id_breb_llave IS NULL AND id_destino_operacion IS NOT NULL AND created_by_usuario IS NOT NULL AND
-       ((tipo_sujeto='USUARIO' AND id_usuario=created_by_usuario AND id_usuario IS NOT NULL AND id_comercio IS NULL) OR
-        (tipo_sujeto='COMERCIO' AND id_usuario IS NULL AND id_comercio IS NOT NULL))));
+       ((tipo_sujeto=''USUARIO'' AND id_usuario=created_by_usuario AND id_usuario IS NOT NULL AND id_comercio IS NULL) OR
+        (tipo_sujeto=''COMERCIO'' AND id_usuario IS NULL AND id_comercio IS NOT NULL))));';
  IF NOT EXISTS(SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID('dbo.passport_breb_retiros') AND name='UX_breb_retiro_destino')
-    CREATE UNIQUE INDEX UX_breb_retiro_destino ON dbo.passport_breb_retiros(id_destino_operacion) WHERE id_destino_operacion IS NOT NULL;
+    EXEC sys.sp_executesql N'CREATE UNIQUE INDEX UX_breb_retiro_destino ON dbo.passport_breb_retiros(id_destino_operacion) WHERE id_destino_operacion IS NOT NULL;';
 
  -- Validate exact column metadata. Pre-existing hostile/partial objects stop;
  -- there are no data repairs, seed writes, reseeds or disabled constraints.
