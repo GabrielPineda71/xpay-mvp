@@ -1,5 +1,13 @@
 -- Operation-bound Bre-B destinations. No registration, role, balance or payment
 -- is created by this migration. Old key-bound withdrawals remain unchanged.
+-- Required session settings for filtered-index DDL/DML; no database-wide change.
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+SET ANSI_PADDING ON;
+SET ANSI_WARNINGS ON;
+SET ARITHABORT ON;
+SET CONCAT_NULL_YIELDS_NULL ON;
+SET NUMERIC_ROUNDABORT OFF;
 SET XACT_ABORT ON;
 BEGIN TRY
  BEGIN TRANSACTION;
