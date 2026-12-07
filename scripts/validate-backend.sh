@@ -2453,7 +2453,7 @@ ok "FASE 47: correlationId presente (cid=$READY_CID) ✓"
 # del nuevo comercio aliado — no crea un comercio nuevo desde cero.
 phase "FASE 70.4-C: Recargas en efectivo vinculadas a caja"
 
-info "Aplicando fixture CI: comercio aliado + 4 usuarios operativos (Fase 70.4-C)"
+info "Aplicando fixture CI: comercio aliado + 6 usuarios operativos con correo confirmado (Fase 70.4-C)"
 [[ -n "${ID_COMERCIO:-}" ]] || fail "FASE 70.4-C: \$ID_COMERCIO no está disponible (se esperaba de FASE 4)"
 "$SQLCMD" -S "$DB_HOST" -U "$DB_USER" -P "$SA_PASS" -d "$DB_NAME" -b -C \
   -v ID_COMERCIO="$ID_COMERCIO" \
@@ -2525,17 +2525,63 @@ STATUS_C20=$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 \
 [[ "$STATUS_C20" == "401" ]] || fail "FASE 70.4-C caso 20: sin token esperado 401, obtenido $STATUS_C20"
 ok "FASE 70.4-C caso 20: sin token → 401 ✓"
 
-# ── Caso 11: scope ambiguo (2 comercio_usuarios ACTIVOS) → 409 ──
-# Cada intento de recarga usa una clave nueva y válida para alcanzar el
-# control de dominio que prueba el caso; no se omite la guarda de idempotencia.
-info "POST /api/comercio/wallet-recargas con scope ambiguo (ci_cajero_ambiguo) → debe retornar 409"
+# ── Caso 11: pertenencia que cambia después de login/PIN → rechazo temprano ──
+# El login y el PIN anteriores se hicieron con UNA membresía válida. Ahora
+# sólo la segunda fila de este fixture se activa: un nuevo login debe fallar,
+# y el JWT previo tampoco debe operar. No se omiten PIN ni Idempotency-Key.
+foto_rechazo_scope_ci() {
+  "$SQLCMD" -S "$DB_HOST" -U "$DB_USER" -P "$SA_PASS" -d "$DB_NAME" -b -C -h -1 \
+    -Q "SET NOCOUNT ON; DECLARE @operador BIGINT=(SELECT id_usuario FROM usuarios WHERE usuario='ci_cajero_ambiguo');
+      SELECT CONCAT(
+        (SELECT COUNT(*) FROM wallet_movimientos),'|',
+        (SELECT COUNT(*) FROM ledger_transacciones),'|',
+        (SELECT COUNT(*) FROM ledger_movimientos),'|',
+        (SELECT COUNT(*) FROM wallet_recargas_comercio),'|',
+        (SELECT COUNT(*) FROM wallet_caja_movimientos),'|',
+        (SELECT COUNT(*) FROM wallet_idempotencia WHERE id_usuario=@operador),'|',
+        (SELECT CONCAT(saldo_disponible,':',saldo_retenido,':',saldo_transito,':',saldo_contingencia) FROM wallet_saldos WHERE id_wallet=$ID_WALLET_A),'|',
+        (SELECT CONCAT(intentos_fallidos,':',bloqueado,':',estado) FROM pin_transaccional WHERE id_usuario=@operador));" \
+    | tr -d ' \r\n'
+}
+FOTO_C11_ANTES=$(foto_rechazo_scope_ci)
+"$SQLCMD" -S "$DB_HOST" -U "$DB_USER" -P "$SA_PASS" -d "$DB_NAME" -b -C \
+  -Q "SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON; SET NOCOUNT ON;
+    DECLARE @operador BIGINT=(SELECT id_usuario FROM usuarios WHERE usuario='ci_cajero_ambiguo');
+    DECLARE @aliado BIGINT=(SELECT id_comercio_aliado FROM comercios_aliados WHERE nit='900999001-1' AND nombre_comercial='CI Fixture Comercio');
+    IF (SELECT COUNT(*) FROM comercio_usuarios WHERE id_usuario=@operador AND estado='ACTIVO')<>1
+      THROW 59121, 'CI scope fixture must start with exactly one active membership.', 1;
+    IF (SELECT COUNT(*) FROM comercio_usuarios cu JOIN comercio_establecimientos s ON s.id_establecimiento=cu.id_establecimiento
+        WHERE cu.id_usuario=@operador AND cu.id_comercio_aliado=@aliado AND cu.id_comercio_existente=$ID_COMERCIO
+          AND cu.rol_comercio='CAJERO' AND cu.estado='INACTIVO' AND s.id_comercio_aliado=@aliado AND s.nombre_establecimiento='CI Fixture Sede Principal')<>1
+      THROW 59122, 'CI second scope fixture is missing or ambiguous.', 1;
+    UPDATE cu SET estado='ACTIVO' FROM comercio_usuarios cu JOIN comercio_establecimientos s ON s.id_establecimiento=cu.id_establecimiento
+      WHERE cu.id_usuario=@operador AND cu.id_comercio_aliado=@aliado AND cu.id_comercio_existente=$ID_COMERCIO
+        AND cu.rol_comercio='CAJERO' AND cu.estado='INACTIVO' AND s.id_comercio_aliado=@aliado AND s.nombre_establecimiento='CI Fixture Sede Principal';
+    IF @@ROWCOUNT<>1 THROW 59123, 'CI second membership was not activated exactly once.', 1;" \
+  || fail "FASE 70.4-C caso 11: no se pudo activar la segunda membresía del fixture"
+
+info "POST /api/auth/login tras activar segundo scope de ci_cajero_ambiguo → debe rechazar sin token"
+RESP_LOGIN_AMBIGUO=$(curl -s -w '\n%{http_code}' -X POST "$API_URL/api/auth/login" \
+  -H "Content-Type: application/json" --max-time 15 \
+  -d '{"usuario":"ci_cajero_ambiguo","password":"CI-Fixture-CajeroAmbiguo#2026"}') \
+  || fail "FASE 70.4-C caso 11: login con ámbito ambiguo no respondió"
+STATUS_LOGIN_AMBIGUO=$(echo "$RESP_LOGIN_AMBIGUO" | tail -1)
+BODY_LOGIN_AMBIGUO=$(echo "$RESP_LOGIN_AMBIGUO" | sed '$d')
+[[ "$STATUS_LOGIN_AMBIGUO" == "400" ]] || fail "FASE 70.4-C caso 11: login ambiguo esperado 400, obtenido $STATUS_LOGIN_AMBIGUO"
+echo "$BODY_LOGIN_AMBIGUO" | jq -e '.success == false and (.data.token // null) == null' > /dev/null \
+  || fail "FASE 70.4-C caso 11: el login ambiguo no debe emitir sesión"
+
+info "POST /api/comercio/wallet-recargas con JWT previo y scope ahora ambiguo → debe retornar 403"
 RESP_C11=$(post_auth_json_status "$TOKEN_CAJERO_AMBIGUO" "$API_URL/api/comercio/wallet-recargas" \
   "{\"idUsuarioWallet\": $ID_USUARIO_A, \"valor\": 10000, \"pin\": \"582061\"}" \
   "$(python3 -c 'import uuid; print(uuid.uuid4())')")
 STATUS_C11=$(echo "$RESP_C11" | tail -1)
 BODY_C11=$(echo "$RESP_C11" | sed '$d')
-[[ "$STATUS_C11" == "409" ]] || fail "FASE 70.4-C caso 11: scope ambiguo esperado 409, obtenido $STATUS_C11 ($BODY_C11)"
-ok "FASE 70.4-C caso 11: scope ambiguo (ci_cajero_ambiguo) → 409 ScopeComercioAmbiguoException ✓"
+[[ "$STATUS_C11" == "403" ]] || fail "FASE 70.4-C caso 11: JWT previo con scope ambiguo esperado 403, obtenido $STATUS_C11 ($BODY_C11)"
+FOTO_C11_DESPUES=$(foto_rechazo_scope_ci)
+[[ "$FOTO_C11_ANTES" == "$FOTO_C11_DESPUES" ]] \
+  || fail "FASE 70.4-C caso 11: el rechazo alteró saldo, contabilidad, idempotencia o PIN"
+ok "FASE 70.4-C caso 11: segundo scope bloquea nuevo login y JWT previo, sin efectos financieros ni consumo de PIN ✓"
 
 # ── Caso 10: ADMIN_COMERCIO no autorizado a recargar → 403 ──
 info "POST /api/comercio/wallet-recargas con ADMIN_COMERCIO (ci_admin_comercio) → debe retornar 403"
