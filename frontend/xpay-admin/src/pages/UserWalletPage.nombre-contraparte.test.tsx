@@ -77,6 +77,7 @@ function seedCursor(idWallet: number) {
   localStorage.setItem(`xpay.wallet.${idWallet}.notifications.lastSeenMovementId`, '0');
 }
 function apiGet(path: string) {
+  if (path === '/api/breb/envios/config') return Promise.resolve({ success: true, data: { habilitado: true } });
   const idActor = state.user!.idUsuario;
   const actual = cuentas.get(idActor)!;
   if (path === '/api/wallets/mi-wallet') return Promise.resolve({ success: true,
@@ -113,7 +114,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   const permitidos = new Set(['/api/wallets/mi-wallet', '/api/pin/estado', '/api/reportes/mi-estado-cuenta',
-    '/api/kyc/mi-estado', '/api/breb/mi-llave', '/api/breb/mis-retiros']);
+    '/api/kyc/mi-estado', '/api/breb/mi-llave', '/api/breb/mis-retiros', '/api/breb/envios/config']);
   expect(mockGet.mock.calls.every(([path]) => permitidos.has(path))).toBe(true);
   expect(mockPost).not.toHaveBeenCalled();
   vi.useRealTimers(); vi.unstubAllEnvs();

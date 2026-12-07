@@ -8,6 +8,9 @@ import { fmtMoney, fmtDate } from '../utils.ts';
 import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { HeroBalanceCard } from '../components/wallet/HeroBalanceCard.tsx';
+import { BrebEnviarLlave } from '../components/wallet/BrebEnviarLlave.tsx';
+import { BrebEnviosConfiguracionAviso } from '../components/wallet/BrebEnviosConfiguracionAviso.tsx';
+import { useBrebEnviosConfig, useEnvioBrebPendiente } from '../hooks/useBrebEnviosConfig.ts';
 import { useQrScanner } from '../hooks/useQrScanner.ts';
 import { QrScannerOverlay } from '../components/wallet/QrScannerOverlay.tsx';
 import { WalletRecargaBreb } from '../components/wallet/WalletRecargaBreb.tsx';
@@ -282,6 +285,11 @@ function descripcionVisible(m: Movimiento): string {
 
 export function UserWalletPage() {
   const { user } = useAuth();
+  const nuevoBreb = useBrebEnviosConfig(user ? String(user.idUsuario) : 'sin-sesion');
+  const nuevoBrebPendiente = useEnvioBrebPendiente(user, '/api/breb/envios/usuarios');
+  const brebPendienteCualquierCarril = useEnvioBrebPendiente(user, '/api/breb/envios/usuarios', true);
+  const recuperarNuevoBreb = nuevoBrebPendiente || !nuevoBreb.conocido && brebPendienteCualquierCarril;
+  const [legacyBreBForzado, setLegacyBreBForzado] = useState(false);
   const navigate  = useNavigate();
   // XPAY-431 (Block C v1) — pieza compartida con WalletHero.tsx (campana),
   // vía WalletNotificationsProvider montado en Layout.tsx. Fuera de ese
@@ -1332,6 +1340,8 @@ export function UserWalletPage() {
 
   function resetRetiroRealFlow() {
     if (realRetiroResult && !['LIQUIDADO', 'RECHAZADO', 'ERROR'].includes(realRetiroResult.estado) || realUncertain) return;
+    setLegacyBreBForzado(false);
+    window.dispatchEvent(new Event('xpay:breb-intencion'));
     setRealStep('monto');
     setRealMonto('');
     setRealMontoErr(null);
@@ -2075,7 +2085,7 @@ export function UserWalletPage() {
       )}
 
       {/* ── RETIRAR A MI BANCO (Bre-B) ───────────────────────────────────── */}
-      {tab === 'banco' && (
+      {tab === 'banco' && nuevoBreb.conocido && !nuevoBreb.habilitado && !recuperarNuevoBreb && (
         <div className="breb-section">
           <span className="breb-sandbox-badge">Sandbox Passport — retiro simulado, sin dinero real</span>
 
@@ -2199,7 +2209,12 @@ export function UserWalletPage() {
       {/* XPAY-375 — deliberadamente separado del tab 'banco' (simulado) de
           arriba: el usuario nunca debe confundir ambos flujos. Nada aquí se
           ejecuta salvo que el propio usuario dispare cada acción. */}
-      {tab === 'retirar-breb' && (
+      {(tab === 'retirar-breb' || tab === 'banco') && <BrebEnviosConfiguracionAviso estado={nuevoBreb} />}
+      {(tab === 'retirar-breb' || tab === 'banco') && (nuevoBreb.habilitado || recuperarNuevoBreb) && !legacyBreBForzado && user && <BrebEnviarLlave
+        user={user} base="/api/breb/envios/usuarios" permitirNuevo={nuevoBreb.habilitado} saldoDisponible={cuenta?.saldoDisponible}
+        actualizar={loadCuenta} onAbrirLegado={() => setLegacyBreBForzado(true)}
+      />}
+      {tab === 'retirar-breb' && (nuevoBreb.conocido && !nuevoBreb.habilitado && !recuperarNuevoBreb || legacyBreBForzado) && (
         <div className="breb-real-section">
           {brebErrorAviso}
           {!brebPreparada ? brebPreparacion : !brebLlave ? (

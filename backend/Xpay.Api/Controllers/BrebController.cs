@@ -653,6 +653,10 @@ public class BrebController : ControllerBase
                 Response.Headers["Idempotent-Replayed"] = "true";
                 return Ok(new { success = true, data = ToRetiroRealResponse(retiro) });
             }
+            // Preserve only the committed reservation on an unknown outcome.
+            // The sender can mutate this tracked entity before a status commit
+            // fails; never report that uncommitted terminal state as success.
+            var reservaConfirmada = ToRetiroRealResponse(retiro);
             try
             {
                 retiro = await _brebPayment.EnviarPaymentAsync(retiro.IdBrebRetiro);
@@ -667,7 +671,7 @@ public class BrebController : ControllerBase
                 // su estado — nunca se oculta el retiro ya persistido.
                 _audit.LogSensitiveAction(HttpContext, "BREB_RETIRO_REAL_ENVIO_ERROR",
                     new { idUsuario, idBrebRetiro = retiro.IdBrebRetiro, tipo = exEnvio.GetType().Name });
-                return Ok(new { success = true, data = ToRetiroRealResponse(retiro), warning = "El retiro se creó pero su envío a Passport no pudo confirmarse; consulta su estado." });
+                return Ok(new { success = true, data = reservaConfirmada, warning = "El retiro se creó pero su envío a Passport no pudo confirmarse; consulta su estado." });
             }
 
             _audit.LogSensitiveAction(HttpContext, "BREB_RETIRO_REAL_OK",
@@ -812,6 +816,7 @@ public class BrebController : ControllerBase
 
     private static RetiroRealResponse ToRetiroRealResponse(Xpay.Api.Models.PassportBrebRetiro r) => new()
     {
+        IdPreparacion = r.IdDestinoOperacion,
         IdBrebRetiro            = r.IdBrebRetiro,
         Valor                   = r.Valor,
         Moneda                  = r.Moneda,

@@ -105,6 +105,7 @@ public class SolicitarRetiroRealRequest : IConPinTransaccional
 // PassportPaymentId/PassportResolutionId completos.
 public class RetiroRealResponse
 {
+    public Guid? IdPreparacion { get; set; }
     public long      IdBrebRetiro            { get; set; }
     public decimal   Valor                   { get; set; }
     public string    Moneda                  { get; set; } = "COP";

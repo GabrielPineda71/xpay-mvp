@@ -226,7 +226,7 @@ public sealed class ContactoVerificacionTests
             .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly));
 
     [Fact]
-    public void Requisito_SoloEnLasCuatroOperacionesIniciadasPorElUsuario()
+    public void Requisito_SoloEnLasOperacionesPersonalesRevisadas()
     {
         var marcadas = Acciones()
             .Where(m => m.GetCustomAttribute<RequiereContactosVerificadosAttribute>() is not null)
@@ -236,6 +236,7 @@ public sealed class ContactoVerificacionTests
         Assert.Equal(new[]
         {
             "BrebController.SolicitarRetiroReal",
+            "BrebEnviosController.ConfirmarUsuario", "BrebEnviosController.PrepararUsuario",
             "LibranzaClienteController.SolicitarAnticipo",
             "QrController.Pagar",
             "WalletsController.Transferir",
@@ -249,7 +250,21 @@ public sealed class ContactoVerificacionTests
         {
             var conPin = m.GetCustomAttribute<RequierePinTransaccionalAttribute>() is not null;
             var conContactos = m.GetCustomAttribute<RequiereContactosVerificadosAttribute>() is not null;
-            Assert.True(conPin == conContactos, $"{m.DeclaringType!.Name}.{m.Name}: PIN={conPin} contactos={conContactos}");
+            if(m.DeclaringType==typeof(BrebEnviosController)&&m.Name==nameof(BrebEnviosController.PrepararUsuario))
+            {
+                // Resolves a beneficiary but cannot reserve/send; personal
+                // contacts and KYC still apply, PIN belongs to confirmation.
+                Assert.False(conPin);Assert.True(conContactos);
+                Assert.NotNull(m.GetCustomAttribute<OperacionFinancieraAttribute>());
+            }
+            else if(m.DeclaringType==typeof(BrebEnviosController)&&m.Name==nameof(BrebEnviosController.ConfirmarComercio))
+            {
+                // Approved business operator: verified email and current scope,
+                // PIN, no personal KYC/WhatsApp requirement.
+                Assert.True(conPin);Assert.False(conContactos);
+                Assert.Contains(m.GetCustomAttributes<Microsoft.AspNetCore.Authorization.AuthorizeAttribute>(),a=>a.Roles=="COMERCIO");
+            }
+            else Assert.True(conPin == conContactos, $"{m.DeclaringType!.Name}.{m.Name}: PIN={conPin} contactos={conContactos}");
         }
     }
 

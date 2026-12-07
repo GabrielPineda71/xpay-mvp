@@ -7,7 +7,7 @@ const mockGet = vi.fn();
 const mockPost = vi.fn();
 
 vi.mock('../../api/client.ts', () => ({
-  get: (...args: unknown[]) => mockGet(...args),
+  get: (...args: unknown[]) => args[0] === '/api/breb/envios/config' ? Promise.resolve({ success: true, data: { habilitado: false } }) : mockGet(...args),
   post: (...args: unknown[]) => mockPost(...args),
 }));
 

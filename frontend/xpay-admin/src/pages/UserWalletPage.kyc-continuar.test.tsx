@@ -12,7 +12,7 @@ const mockPost = vi.fn();
 
 vi.mock('../api/client.ts', async () => {
   const actual = await vi.importActual<typeof import('../api/client.ts')>('../api/client.ts');
-  return { ...actual, get: (...args: unknown[]) => mockGet(...args), post: (...args: unknown[]) => mockPost(...args) };
+  return { ...actual, get: (...args: unknown[]) => args[0] === '/api/breb/envios/config' ? Promise.resolve({ success: true, data: { habilitado: false } }) : mockGet(...args), post: (...args: unknown[]) => mockPost(...args) };
 });
 
 const mockUser: AuthUser = {

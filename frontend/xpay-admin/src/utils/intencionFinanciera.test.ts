@@ -72,3 +72,26 @@ describe('Journal durable de una intención financiera', () => {
     } finally { digest.mockRestore(); }
   });
 });
+
+describe('Preparación opaca de Bre-B por operación', () => {
+  const breb = '/api/breb/envios/comercios/7/confirmar';
+  const idPreparacion = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  it('persiste sólo idPreparacion y monto, reusa GUID y rechaza destino diferente', async () => {
+    const a = await prepararIntencion(actor, breb, { Monto: 5000, idPreparacion });
+    expect(a.intencion.preparacion).toBe(idPreparacion);
+    const b = await prepararIntencion(actor, breb, { idPreparacion, Monto: 5000 }); expect(b.intencion.key).toBe(a.intencion.key);
+    await expect(prepararIntencion(actor, breb, { Monto: 5000, idPreparacion: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' })).rejects.toThrow('operación pendiente');
+    expect(intencionPendiente(actor, breb)?.key).toBe(a.intencion.key);
+  });
+  it('una preparación vacía o inválida no genera intención utilizable', async () => {
+    for (const id of ['no-guid','00000000-0000-0000-0000-000000000000']) {
+      await expect(prepararIntencion(actor, breb, { Monto: 5000, idPreparacion: id })).rejects.toThrow('preparación');
+      expect(intencionPendiente(actor, breb)).toBeNull();
+    }
+  });
+  it('el journal de un comercio no se confunde con otro comercio', async () => {
+    const a = await prepararIntencion(actor, breb, { Monto: 5000, idPreparacion });
+    expect(intencionPendiente(actor, '/api/breb/envios/comercios/8/confirmar')).toBeNull();
+    expect(intencionPendiente(actor, breb)?.key).toBe(a.intencion.key);
+  });
+});

@@ -1,3 +1,5 @@
+import { useBrebEnviosConfig } from '../../hooks/useBrebEnviosConfig.ts';
+import { BrebEnviosConfiguracionAviso } from './BrebEnviosConfiguracionAviso.tsx';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { get } from '../../api/client.ts';
@@ -7,6 +9,7 @@ import type { BrebLlave } from '../../pages/UserWalletPage.tsx';
 // También aparece si se cerró la app después de guardar el PIN y antes de
 // registrar la llave. Una llave ya validada no vuelve a ofrecer registro.
 export function WalletLlaveBrebAviso() {
+  const nuevoBreb = useBrebEnviosConfig();
   const [estado, setEstado] = useState<'cargando' | 'identidad' | 'sin-llave' | 'pendiente' | 'validada' | 'desconocido'>('cargando');
   useEffect(() => {
     let generacion = 0;
@@ -36,6 +39,8 @@ export function WalletLlaveBrebAviso() {
       window.removeEventListener('xpay:kyc-estado-actualizado', actualizar);
     };
   }, []);
+  if (!nuevoBreb.conocido) return <BrebEnviosConfiguracionAviso estado={nuevoBreb} />;
+  if (nuevoBreb.habilitado) return null;
   if (estado === 'cargando' || estado === 'validada') return null;
   return <aside className="profile-section" aria-label="Llave Bre-B para retiros">
     <p>{estado === 'identidad'

@@ -161,7 +161,9 @@ public class BrebService
 
         if (retiros.Count == 0) return [];
 
-        var llaveIds = retiros.Select(r => r.IdBrebLlave).Distinct().ToList();
+        var destinoIds = retiros.Where(r => r.IdDestinoOperacion.HasValue).Select(r => r.IdDestinoOperacion!.Value).ToList();
+        var destinos = await _db.PassportBrebDestinosOperacion.AsNoTracking().Where(d => destinoIds.Contains(d.IdDestinoOperacion)).ToDictionaryAsync(d => d.IdDestinoOperacion,d => d.KeyValueMasked);
+        var llaveIds = retiros.Where(r => r.IdBrebLlave.HasValue).Select(r => r.IdBrebLlave!.Value).Distinct().ToList();
         var llaves   = await _db.PassportBrebLlaves
             .Where(l => llaveIds.Contains(l.IdBrebLlave))
             .ToDictionaryAsync(l => l.IdBrebLlave, l => l.KeyValueMasked);
@@ -177,7 +179,7 @@ public class BrebService
             Moneda              = r.Moneda,
             Estado              = r.Estado,
             ReferenciaInterna   = r.ReferenciaInterna,
-            KeyValueMasked      = llaves.TryGetValue(r.IdBrebLlave, out var m) ? m : "***",
+            KeyValueMasked      = r.IdBrebLlave.HasValue && llaves.TryGetValue(r.IdBrebLlave.Value, out var m) ? m : r.IdDestinoOperacion.HasValue && destinos.TryGetValue(r.IdDestinoOperacion.Value,out var dm)?dm:"***",
             MotivoRechazo       = r.MotivoRechazo,
             IdTransaccionLedger = r.IdTransaccionLedger,
             FechaSolicitud      = r.FechaSolicitud,
@@ -639,13 +641,15 @@ public class BrebService
 
         if (retiros.Count == 0) return [];
 
-        var llaveIds = retiros.Select(r => r.IdBrebLlave).Distinct().ToList();
+        var destinoIds = retiros.Where(r => r.IdDestinoOperacion.HasValue).Select(r => r.IdDestinoOperacion!.Value).ToList();
+        var destinos = await _db.PassportBrebDestinosOperacion.AsNoTracking().Where(d => destinoIds.Contains(d.IdDestinoOperacion)).ToDictionaryAsync(d => d.IdDestinoOperacion,d => d.KeyValueMasked);
+        var llaveIds = retiros.Where(r => r.IdBrebLlave.HasValue).Select(r => r.IdBrebLlave!.Value).Distinct().ToList();
         var llaves   = await _db.PassportBrebLlaves
             .Where(l => llaveIds.Contains(l.IdBrebLlave))
             .ToDictionaryAsync(l => l.IdBrebLlave, l => l.KeyValueMasked);
 
         return retiros.Select(r => ToRetiroResponse(r,
-            llaves.TryGetValue(r.IdBrebLlave, out var m) ? m : "***")).ToList();
+            r.IdBrebLlave.HasValue && llaves.TryGetValue(r.IdBrebLlave.Value, out var m) ? m : r.IdDestinoOperacion.HasValue && destinos.TryGetValue(r.IdDestinoOperacion.Value,out var dm)?dm:"***")).ToList();
     }
 
     private static MiLlaveResponse ToLlaveResponse(PassportBrebLlave l) => new()

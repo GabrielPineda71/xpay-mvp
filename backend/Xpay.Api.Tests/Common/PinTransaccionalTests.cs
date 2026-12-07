@@ -156,6 +156,7 @@ public sealed class PinTransaccionalTests
     private static readonly string[] EndpointsConPin =
     [
         "BrebController.SolicitarRetiroReal",
+        "BrebEnviosController.ConfirmarComercio", "BrebEnviosController.ConfirmarUsuario",
         "LibranzaClienteController.SolicitarAnticipo",
         "QrController.Pagar",
         "WalletsController.Transferir",

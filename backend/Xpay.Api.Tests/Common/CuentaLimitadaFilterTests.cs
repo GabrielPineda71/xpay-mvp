@@ -25,6 +25,7 @@ public sealed class CuentaLimitadaFilterTests
     {
         var esperadas = new HashSet<string>
         {
+            "BrebEnviosController.Configuracion",
             "UsuariosController.ObtenerMiPerfil", "UsuariosController.ActualizarMiPerfil",
             "UsuariosController.CompletarPrimerApellido",
             "CarteraPilotoController.Disponibilidad",

@@ -7,7 +7,8 @@ public class PassportBrebRetiro
     public long?   IdUsuario            { get; set; }
     public long?   IdComercio           { get; set; }
     public long    IdWallet             { get; set; }
-    public long    IdBrebLlave          { get; set; }
+    public Guid? IdDestinoOperacion { get; set; }
+    public long?   IdBrebLlave          { get; set; }
     public decimal Valor                { get; set; }
     public string  Moneda               { get; set; } = "COP";
     public string  Estado               { get; set; } = "CREADO";

@@ -1,3 +1,4 @@
+import { useBrebEnviosConfig } from '../hooks/useBrebEnviosConfig.ts';
 import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, getViewForUser } from '../auth/AuthContext.tsx';
 import { WalletShell, type WalletNavItem, type WalletPrimaryAction } from './wallet/WalletShell.tsx';
@@ -27,6 +28,7 @@ export function Layout() {
   const { pathname }      = useLocation();
   const view              = user ? getViewForUser(user) : 'wallet';
   const accesoPerfil      = view === 'wallet' && user?.requierePerfil === true;
+  const nuevoBreb = useBrebEnviosConfig(user ? String(user.idUsuario) : 'sin-sesion', view === 'wallet' && !accesoPerfil);
   // Fase 70.4-E: rol_comercio fino (CAJERO/ADMIN_SEDE_COMERCIO/ADMIN_COMERCIO)
   // para decidir qué enlaces de Caja/Cuadre mostrar — RequireView solo conoce
   // la vista coarse ('comercio'). enabled=false fuera de esa vista para no
@@ -117,6 +119,7 @@ export function Layout() {
           activeNav={activeNav}
           onLogout={handleLogout}
           onAction={handleAction}
+          brebEnviosHabilitado={!nuevoBreb.conocido || nuevoBreb.habilitado}
           onNavigate={handleNavigate}
           // XPAY-392 — "Mi perfil" (ProfileSheet) deja de estar deshabilitado:
           // navega a la página real de Perfil. WalletShell ya abre el mismo
