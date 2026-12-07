@@ -19,6 +19,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers(o =>
 {
     o.Filters.Add<OperacionFinancieraBloqueadaFilter>();
+    o.Filters.Add<AccesoNegocioScopeFilter>(AccesoNegocioScopeFilter.Orden);
     o.Filters.Add<CuentaLimitadaFilter>(CuentaLimitadaFilter.Orden);
 });
 // Bloqueo financiero, fase visual: BloqueoFinancieroInterceptor rechaza en
@@ -33,6 +34,7 @@ builder.Services.AddScoped<RegistroUsuarioFinalService>();
 builder.Services.AddScoped<RegistroInicialService>();
 builder.Services.AddScoped<PerfilService>(); // XPAY-399 — Perfil Fase 2A (mi-perfil self-service)
 builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<AccesoNegocioInvitacionService>();
 // Tokens de un solo uso y email: SMTP restringido en QA y ACS por selección
 // explícita en Production; sin proveedor configurado no hay envíos reales.
 builder.Services.AddScoped<TokenUsuarioService>();

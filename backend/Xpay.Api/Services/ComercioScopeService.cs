@@ -85,9 +85,12 @@ public class ComercioScopeService
         )).ToList();
     }
 
-    public async Task<ComercioUsuarioOperativoResponse> CrearUsuarioOperativoAsync(
+    public Task<ComercioUsuarioOperativoResponse> CrearUsuarioOperativoAsync(long idComercioAliado, CrearComercioUsuarioRequest req, long adminId)
+        => SeguridadAccesoNegocio.EdicionPermisosLegadaAsync(_db, () => CrearUsuarioOperativoCoreAsync(idComercioAliado, req, adminId));
+    private async Task<ComercioUsuarioOperativoResponse> CrearUsuarioOperativoCoreAsync(
         long idComercioAliado, CrearComercioUsuarioRequest req, long adminId)
     {
+        await SeguridadAccesoNegocio.ExigirUsuarioNoTipadoAsync(_db, req.IdUsuario);
         var rol = (req.RolComercio ?? string.Empty).Trim().ToUpperInvariant();
         if (!new[] {"ADMIN_COMERCIO","ADMIN_SEDE_COMERCIO","CAJERO"}.Contains(rol))
             throw new InvalidOperationException($"rol_comercio inválido: {rol}.");
@@ -132,11 +135,14 @@ public class ComercioScopeService
             .First(r => r.IdComercioUsuario == cu.IdComercioUsuario);
     }
 
-    public async Task<ComercioUsuarioOperativoResponse> ActualizarUsuarioOperativoAsync(
+    public Task<ComercioUsuarioOperativoResponse> ActualizarUsuarioOperativoAsync(long idComercioUsuario, ActualizarComercioUsuarioRequest req, long adminId)
+        => SeguridadAccesoNegocio.EdicionPermisosLegadaAsync(_db, () => ActualizarUsuarioOperativoCoreAsync(idComercioUsuario, req, adminId));
+    private async Task<ComercioUsuarioOperativoResponse> ActualizarUsuarioOperativoCoreAsync(
         long idComercioUsuario, ActualizarComercioUsuarioRequest req, long adminId)
     {
         var cu = await _db.ComercioUsuarios.FindAsync(idComercioUsuario)
             ?? throw new KeyNotFoundException($"Registro {idComercioUsuario} no encontrado.");
+        await SeguridadAccesoNegocio.ExigirUsuarioNoTipadoAsync(_db, cu.IdUsuario);
 
         if (!string.IsNullOrWhiteSpace(req.RolComercio))
         {

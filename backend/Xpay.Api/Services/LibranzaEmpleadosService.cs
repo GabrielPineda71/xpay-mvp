@@ -477,9 +477,12 @@ public class LibranzaEmpleadosService
             .ToListAsync();
     }
 
-    public async Task<UsuarioEmpresaResponse> AsociarUsuarioEmpresaAsync(
+    public Task<UsuarioEmpresaResponse> AsociarUsuarioEmpresaAsync(long idConvenio, AsociarUsuarioEmpresaRequest req, long adminId)
+        => SeguridadAccesoNegocio.EdicionPermisosLegadaAsync(_db, () => AsociarUsuarioEmpresaCoreAsync(idConvenio, req, adminId));
+    private async Task<UsuarioEmpresaResponse> AsociarUsuarioEmpresaCoreAsync(
         long idConvenio, AsociarUsuarioEmpresaRequest req, long adminId)
     {
+        await SeguridadAccesoNegocio.ExigirUsuarioNoTipadoAsync(_db, req.IdUsuario);
         if (req.IdUsuario <= 0)
             throw new InvalidOperationException("idUsuario inválido.");
         if (!RolesEmpresa.Contains(req.RolEmpresa))

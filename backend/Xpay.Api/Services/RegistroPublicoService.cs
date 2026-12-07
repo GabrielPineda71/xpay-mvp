@@ -278,10 +278,15 @@ public sealed class RegistroPublicoService(
 
         var usuario = await db.Usuarios.AsNoTracking()
             .Where(u => u.NombreUsuario == nombre)
-            .Select(u => new { u.IdUsuario, u.IdPersona, u.Estado })
+            .Select(u => new { u.IdUsuario, u.IdPersona, u.Estado, u.EmailVerificado })
             .SingleOrDefaultAsync(ct);
-        if (usuario is null
-            || !string.Equals(usuario.Estado, EstadosUsuario.PendienteVerificacion, StringComparison.Ordinal)) return;
+        if (usuario is null) return;
+        // Operational invitations have their own purpose-isolated token and
+        // acceptance path. A generic resend must not alter or brick that flow.
+        if (await db.AccesosNegocio.AsNoTracking().AnyAsync(a => a.IdUsuario == usuario.IdUsuario, ct)) return;
+        var negocioLegado = usuario.Estado == EstadosUsuario.Activo && !usuario.EmailVerificado
+            && await SeguridadAccesoNegocio.EsNegocioLegadoPendienteCorreoAsync(db, usuario.IdUsuario, ct);
+        if (!string.Equals(usuario.Estado, EstadosUsuario.PendienteVerificacion, StringComparison.Ordinal) && !negocioLegado) return;
 
         var emailPersona = await db.Personas.AsNoTracking()
             .Where(p => p.IdPersona == usuario.IdPersona)
@@ -301,6 +306,8 @@ public sealed class RegistroPublicoService(
         {
             try
             {
+                if (await db.AccesosNegocio.AsNoTracking().AnyAsync(a => a.IdUsuario == usuario.IdUsuario, ct)) return;
+                if (negocioLegado && !await SeguridadAccesoNegocio.EsNegocioLegadoPendienteCorreoAsync(db, usuario.IdUsuario, ct)) return;
                 db.Auditorias.Add(new Auditoria
                 {
                     IdUsuario   = usuario.IdUsuario,
@@ -358,14 +365,26 @@ public sealed class RegistroPublicoService(
             var consumido = await tokens.ConsumirAsync(token, PropositoTokenUsuario.VerificarEmail, ct);
             if (consumido is null) return false; // nada que confirmar: el dispose revierte
 
+            if (await db.AccesosNegocio.AsNoTracking().AnyAsync(a => a.IdUsuario == consumido.IdUsuario, ct))
+            {
+                // Discard only the inappropriate generic token. Operator state,
+                // invitation, password, scope and email proof remain untouched.
+                await tx.CommitAsync(ct);
+                return false;
+            }
+
             var usuario = await db.Usuarios.SingleOrDefaultAsync(u => u.IdUsuario == consumido.IdUsuario, ct);
             var persona = usuario is null
                 ? null
                 : await db.Personas.AsNoTracking().SingleOrDefaultAsync(p => p.IdPersona == usuario.IdPersona, ct);
 
+            var negocioLegado = usuario is not null && usuario.Estado == EstadosUsuario.Activo && !usuario.EmailVerificado
+                && await SeguridadAccesoNegocio.EsNegocioLegadoPendienteCorreoAsync(db, usuario.IdUsuario, ct);
+
             var vigente = usuario is not null
                 && persona is not null
-                && string.Equals(usuario.Estado, EstadosUsuario.PendienteVerificacion, StringComparison.Ordinal)
+                && (string.Equals(usuario.Estado, EstadosUsuario.PendienteVerificacion, StringComparison.Ordinal)
+                    || negocioLegado)
                 && EmailNormalizador.TryNormalizar(persona.Email, out var emailActual)
                 && string.Equals(emailActual, consumido.EmailDestino, StringComparison.Ordinal);
 
@@ -392,6 +411,9 @@ public sealed class RegistroPublicoService(
                 FechaEvento = ahora,
             });
             await db.SaveChangesAsync(ct);
+            // Legacy business sessions may predate mandatory email proof. Keep
+            // those old JWTs invalid after confirmation; the owner signs in anew.
+            if (negocioLegado) await VersionSeguridadUsuario.IncrementarAsync(db, usuario.IdUsuario, ct);
             await tx.CommitAsync(ct);
             return true;
         }

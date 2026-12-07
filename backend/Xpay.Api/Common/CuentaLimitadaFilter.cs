@@ -41,6 +41,15 @@ public sealed class CuentaLimitadaFilter(XpayDbContext db, ILogger<CuentaLimitad
             return;
         }
 
+        // A separate, earlier boundary has revalidated the actual business
+        // account and scope for this exact business action. This evidence can
+        // never exempt personal Wallet, credit, identity or administrative APIs.
+        if (AccesoNegocioScopeFilter.EsNegocioValidado(context))
+        {
+            await next();
+            return;
+        }
+
         var idsUsuario = context.HttpContext.User.FindAll("idUsuario").ToArray();
         if (idsUsuario.Length != 1
             || !long.TryParse(idsUsuario[0].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var idUsuario)

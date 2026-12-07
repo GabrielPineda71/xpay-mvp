@@ -35,6 +35,8 @@ public class XpayDbContext : DbContext
 
     public DbSet<Persona> Personas => Set<Persona>();
     public DbSet<Usuario> Usuarios => Set<Usuario>();
+    public DbSet<AccesoNegocio> AccesosNegocio => Set<AccesoNegocio>();
+    public DbSet<InvitacionAccesoNegocio> InvitacionesAccesoNegocio => Set<InvitacionAccesoNegocio>();
     public DbSet<KycVerificacion> KycVerificaciones => Set<KycVerificacion>();
     public DbSet<Rol> Roles => Set<Rol>();
     public DbSet<UsuarioRol> UsuarioRoles => Set<UsuarioRol>();
@@ -116,6 +118,7 @@ public class XpayDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.MapAccesosNegocio();
         modelBuilder.Entity<WalletPreparacion>(e =>
         {
             e.ToTable("wallet_preparaciones"); e.HasKey(x => x.IdUsuario);

@@ -73,6 +73,9 @@ public sealed class PreparacionWalletService(
     public async Task ExigirAccesoPinAsync(long idUsuario, CancellationToken ct = default)
     {
         if (!await RegistroPublicoService.EsCuentaLimitadaAsync(db, idUsuario)) return;
+        // An operator may configure only their own transaction PIN. This does
+        // not activate a personal Wallet or change identity/financial gates.
+        if (await SeguridadAccesoNegocio.ComprobarAsync(db, idUsuario, ct) is not null) return;
         await ExigirEtapaAsync(idUsuario, ["PIN", "ACTIVAR"], ct);
     }
 
