@@ -16,6 +16,7 @@ interface WalletShellProps {
   onNavigate: (item: WalletNavItem) => void;
   onOpenProfileDetail?: () => void;
   preparando?: boolean;
+  brebEnviosHabilitado?: boolean;
 }
 
 // Shell visual del usuario final XPAY — completamente aislado de
@@ -36,6 +37,7 @@ export function WalletShell({
   onNavigate,
   onOpenProfileDetail,
   preparando = false,
+  brebEnviosHabilitado = false,
 }: WalletShellProps) {
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -50,6 +52,7 @@ export function WalletShell({
         onOpenProfile={() => setProfileOpen(true)}
         onAction={onAction}
         mostrarAcciones={!preparando}
+        brebEnviosHabilitado={brebEnviosHabilitado}
       />
 
       <div className="wallet-shell-content">

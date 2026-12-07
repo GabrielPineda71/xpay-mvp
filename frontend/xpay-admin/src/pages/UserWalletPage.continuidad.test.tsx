@@ -41,6 +41,7 @@ async function backendSimulado(input: RequestInfo | URL, init?: RequestInit): Pr
   const ruta = url.pathname;
   const metodo = init?.method ?? 'GET';
   if (metodo === 'GET') {
+    if (ruta === '/api/breb/envios/config') return json({ success: true, data: { habilitado: false } });
     if (ruta === '/api/wallets/mi-wallet') return json({ success: true, data: { idWallet: 2, idPersona: 3, estado: 'ACTIVA' } });
     if (ruta === '/api/reportes/mi-estado-cuenta') return json({ success: true, data: {
       idWallet: 2, nombreWallet: 'Wallet sintética', estado: 'ACTIVA', saldoDisponible: 100000, saldoRetenido: 0, movimientos: [],

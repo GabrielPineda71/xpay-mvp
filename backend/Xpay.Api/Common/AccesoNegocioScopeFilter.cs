@@ -22,6 +22,7 @@ public sealed class AccesoNegocioScopeFilter(XpayDbContext db, ILogger<AccesoNeg
     private static readonly Dictionary<(Type Controller, string Action, string Verb), string> Business = BuildBusiness();
     private static readonly HashSet<(Type Controller, string Action, string Verb)> OwnSecurity =
     [
+        (typeof(BrebEnviosController), nameof(BrebEnviosController.Configuracion), "GET"),
         (typeof(AuthController), nameof(AuthController.CambiarClave), "POST"),
         (typeof(AuthController), nameof(AuthController.CambiarClaveObligatoria), "POST"),
         (typeof(PinController), nameof(PinController.Estado), "GET"),
@@ -121,6 +122,8 @@ public sealed class AccesoNegocioScopeFilter(XpayDbContext db, ILogger<AccesoNeg
         var result = new Dictionary<(Type, string, string), string>();
         void Add<T>(string kind, string verb, params string[] actions)
         { foreach (var action in actions) result.Add((typeof(T), action, verb), kind); }
+        Add<BrebEnviosController>("COMERCIO", "GET", nameof(BrebEnviosController.IntentoComercio), nameof(BrebEnviosController.PreparacionComercio));
+        Add<BrebEnviosController>("COMERCIO", "POST", nameof(BrebEnviosController.PrepararComercio), nameof(BrebEnviosController.ConfirmarComercio), nameof(BrebEnviosController.EstadoComercio));
         Add<ComercioViewController>("COMERCIO", "GET", nameof(ComercioViewController.GetMiScope), nameof(ComercioViewController.GetDashboard),
             nameof(ComercioViewController.GetTotales), nameof(ComercioViewController.GetVentas), nameof(ComercioViewController.GetUltimoIdVentaQr), nameof(ComercioViewController.GetMiQr));
         Add<ComercioDisponibilidadController>("COMERCIO", "GET", nameof(ComercioDisponibilidadController.GetResumen),

@@ -1,6 +1,8 @@
+import { useBrebEnviosConfig } from '../hooks/useBrebEnviosConfig.ts';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { BrebMyKeySection } from '../components/profile/BrebMyKeySection.tsx';
+import { BrebEnviosConfiguracionAviso } from '../components/wallet/BrebEnviosConfiguracionAviso.tsx';
 import { MiInformacionSection } from '../components/profile/MiInformacionSection.tsx';
 import { ComunicacionesSection } from '../components/profile/ComunicacionesSection.tsx';
 import { CambiarContrasenaSection } from '../components/profile/CambiarContrasenaSection.tsx';
@@ -31,6 +33,7 @@ function PerfilActual() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const accesoPerfil = user?.requierePerfil === true;
+  const nuevoBreb = useBrebEnviosConfig(user ? String(user.idUsuario) : 'sin-sesion', !accesoPerfil);
 
   return (
     <div className="page profile-page">
@@ -74,7 +77,8 @@ function PerfilActual() {
       {/* C. Mi llave Bre-B — componente de XPAY-392, sin ninguna
           modificación de comportamiento (solo se conserva su posición ya
           aprobada dentro de esta misma página). */}
-      {!accesoPerfil && <BrebMyKeySection />}
+      {!accesoPerfil && <BrebEnviosConfiguracionAviso estado={nuevoBreb} />}
+      {!accesoPerfil && nuevoBreb.conocido && !nuevoBreb.habilitado && <BrebMyKeySection />}
     </div>
   );
 }

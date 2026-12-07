@@ -1,7 +1,7 @@
 // Journal de continuidad, no autorización. No guarda payload, PIN, token,
 // documento ni datos de la cuenta bancaria. El servidor sigue siendo autoridad.
 export interface ActorFinanciero { idUsuario: number; idPersona: number; token: string; }
-export interface IntencionFinanciera { version: 1; actor: string; ruta: string; key: string; huella: string; fecha: number; importe: number; recurso?: number; referencia?: number; }
+export interface IntencionFinanciera { version: 1; actor: string; ruta: string; key: string; huella: string; fecha: number; importe: number; recurso?: number; referencia?: number; preparacion?: string; }
 export interface IntentoFinanciero { intencion: IntencionFinanciera; recuperado: boolean; }
 const PREFIJO = 'xpay_operacion_pendiente:v1:';
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -42,7 +42,8 @@ export function intencionPendiente(user: ActorFinanciero, ruta: string): Intenci
     || typeof i.huella !== 'string' || !/^[a-f0-9]{64}$/.test(i.huella) || typeof i.fecha !== 'number'
     || typeof i.importe !== 'number' || !Number.isFinite(i.importe) || i.importe <= 0
     || i.recurso !== undefined && (!Number.isSafeInteger(i.recurso) || i.recurso <= 0)
-    || i.referencia !== undefined && (!Number.isSafeInteger(i.referencia) || i.referencia <= 0))
+    || i.referencia !== undefined && (!Number.isSafeInteger(i.referencia) || i.referencia <= 0)
+    || i.preparacion !== undefined && (typeof i.preparacion !== 'string' || !GUID.test(i.preparacion) || i.preparacion === '00000000-0000-0000-0000-000000000000'))
     throw new Error('No pudimos recuperar una operación pendiente. Contacta a XPAY antes de repetirla.');
   return i as IntencionFinanciera;
 }
@@ -73,6 +74,12 @@ export async function prepararIntencion(user: ActorFinanciero, ruta: string, dat
       ?? datosSinSecretos.valorCapital ?? datosSinSecretos.valorCompra ?? datosSinSecretos.valorSolicitado);
     if (!Number.isFinite(importe) || importe <= 0) throw new Error('El monto de la operación no es válido.');
     const intencion: IntencionFinanciera = { version: 1, actor, ruta, key: crypto.randomUUID(), huella, fecha: Date.now(), importe };
+    if (datosSinSecretos.idPreparacion !== undefined) {
+      if (typeof datosSinSecretos.idPreparacion !== 'string' || !GUID.test(datosSinSecretos.idPreparacion)
+        || datosSinSecretos.idPreparacion === '00000000-0000-0000-0000-000000000000')
+        throw new Error('La preparación del envío no es válida. Vuelve a validar el destino.');
+      intencion.preparacion = datosSinSecretos.idPreparacion;
+    }
     if (Number.isSafeInteger(datosSinSecretos.idUtilizacion) && Number(datosSinSecretos.idUtilizacion) > 0)
       intencion.referencia = Number(datosSinSecretos.idUtilizacion);
     localStorage.setItem(storageKey(actor, ruta), JSON.stringify(intencion));

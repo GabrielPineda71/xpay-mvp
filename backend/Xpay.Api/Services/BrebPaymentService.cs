@@ -47,6 +47,10 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         _control       = control;
     }
 
+    internal static (string Obligacion,string Pendiente) CodigosLedger(string kind) => kind switch { "USUARIO" => ("210101","210204"), "COMERCIO" => ("210202","210203"), _ => throw new InvalidOperationException("Tipo de origen inválido.") };
+
+    internal static (string Obligacion,string Pendiente) CodigosLedger(PassportBrebRetiro r) => CodigosLedger(r.IdDestinoOperacion.HasValue ? r.TipoSujeto : "USUARIO");
+
     internal static string ClaveLockRetiroUsuario(long idUsuario) => $"XPAY:BREB_RETIRO_USUARIO:{idUsuario}";
 
     // ═══════════════════════════════════════════════════════════════════
@@ -607,6 +611,7 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
     {
         var wallet = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == retiro.IdWallet, ct)
             ?? throw new InvalidOperationException("Wallet no encontrada.");
+        ExigirWalletOrigen(wallet,retiro);
         var saldo = await _db.WalletSaldos
             .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
             .FirstOrDefaultAsync(ct)
@@ -614,7 +619,7 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         await _db.Entry(saldo).ReloadAsync(ct);
         ExigirReservaConsistente(saldo, retiro);
 
-        var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
+        var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, CodigosLedger(retiro).Pendiente, "Retiros Bre-B Pendientes", ct);
         var cta110102 = await RequireCuenta(wallet.IdUnidadNegocio, "110102", "Banco Coopcentral XPAY", ct);
 
         var settle = WalletReservationCalculator.Settle(saldo.SaldoRetenido, retiro.Valor);
@@ -633,7 +638,7 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         await _db.SaveChangesAsync(ct);
 
         _db.LedgerMovimientos.AddRange(
-            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_LIQUIDAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "DR 210204 — liquidación (SETTLED) retiro Bre-B real", FechaMovimiento = nowUtc },
+            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_LIQUIDAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = $"DR {CodigosLedger(retiro).Pendiente} — liquidación (SETTLED) retiro Bre-B real", FechaMovimiento = nowUtc },
             new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta110102.IdCuenta, Naturaleza = "C", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_LIQUIDAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "CR 110102 — salida real Banco Coopcentral XPAY", FechaMovimiento = nowUtc }
         );
         _db.WalletMovimientos.Add(new WalletMovimiento
@@ -661,6 +666,7 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
     {
         var wallet = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == retiro.IdWallet, ct)
             ?? throw new InvalidOperationException("Wallet no encontrada.");
+        ExigirWalletOrigen(wallet,retiro);
         var saldo = await _db.WalletSaldos
             .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
             .FirstOrDefaultAsync(ct)
@@ -668,8 +674,8 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         await _db.Entry(saldo).ReloadAsync(ct);
         ExigirReservaConsistente(saldo, retiro);
 
-        var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
-        var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, "210101", "Obligación Wallet Usuarios", ct);
+        var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, CodigosLedger(retiro).Pendiente, "Retiros Bre-B Pendientes", ct);
+        var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, CodigosLedger(retiro).Obligacion, "Obligación Wallet Usuarios", ct);
 
         var release = WalletReservationCalculator.Release(saldo.SaldoDisponible, saldo.SaldoRetenido, retiro.Valor);
         var saldoDisponibleAntes = saldo.SaldoDisponible;
@@ -688,8 +694,8 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         await _db.SaveChangesAsync(ct);
 
         _db.LedgerMovimientos.AddRange(
-            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_RECHAZAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "DR 210204 — reverso retiro Bre-B real rechazado", FechaMovimiento = nowUtc },
-            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210101.IdCuenta, Naturaleza = "C", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_RECHAZAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "CR 210101 — devolución obligación wallet", FechaMovimiento = nowUtc }
+            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_RECHAZAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = $"DR {CodigosLedger(retiro).Pendiente} — reverso retiro Bre-B real rechazado", FechaMovimiento = nowUtc },
+            new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210101.IdCuenta, Naturaleza = "C", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_RECHAZAR", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = $"CR {CodigosLedger(retiro).Obligacion} — devolución obligación wallet", FechaMovimiento = nowUtc }
         );
         _db.WalletMovimientos.Add(new WalletMovimiento
         {
@@ -748,6 +754,7 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
 
             var wallet = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == retiro.IdWallet, ct)
                 ?? throw new InvalidOperationException("Wallet no encontrada.");
+            ExigirWalletOrigen(wallet,retiro);
             var saldo = await _db.WalletSaldos
                 .FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK, ROWLOCK) WHERE id_wallet = {retiro.IdWallet}")
                 .FirstOrDefaultAsync(ct)
@@ -755,8 +762,8 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
             await _db.Entry(saldo).ReloadAsync(ct);
             ExigirReservaConsistente(saldo, retiro);
 
-            var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, "210204", "Retiros Bre-B Pendientes", ct);
-            var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, "210101", "Obligación Wallet Usuarios", ct);
+            var cta210204 = await RequireCuenta(wallet.IdUnidadNegocio, CodigosLedger(retiro).Pendiente, "Retiros Bre-B Pendientes", ct);
+            var cta210101 = await RequireCuenta(wallet.IdUnidadNegocio, CodigosLedger(retiro).Obligacion, "Obligación Wallet Usuarios", ct);
 
             var release = WalletReservationCalculator.Release(saldo.SaldoDisponible, saldo.SaldoRetenido, retiro.Valor);
             var saldoDisponibleAntes = saldo.SaldoDisponible;
@@ -776,8 +783,8 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
             await _db.SaveChangesAsync(ct);
 
             _db.LedgerMovimientos.AddRange(
-                new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_ERROR_LOCAL", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "DR 210204 — reverso por fallo local pre-envío", FechaMovimiento = nowUtc },
-                new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210101.IdCuenta, Naturaleza = "C", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_ERROR_LOCAL", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = "CR 210101 — devolución obligación wallet", FechaMovimiento = nowUtc }
+                new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210204.IdCuenta, Naturaleza = "D", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_ERROR_LOCAL", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = $"DR {CodigosLedger(retiro).Pendiente} — reverso por fallo local pre-envío", FechaMovimiento = nowUtc },
+                new LedgerMovimiento { IdTransaccionLedger = ledgerTx.IdTransaccionLedger, IdCuenta = cta210101.IdCuenta, Naturaleza = "C", Valor = retiro.Valor, Concepto = "BREB_RETIRO_REAL_ERROR_LOCAL", ReferenciaTipo = "passport_breb_retiros", ReferenciaId = retiro.IdBrebRetiro, Descripcion = $"CR {CodigosLedger(retiro).Obligacion} — devolución obligación wallet", FechaMovimiento = nowUtc }
             );
             _db.WalletMovimientos.Add(new WalletMovimiento
             {
@@ -919,6 +926,12 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
             throw new InvalidOperationException("La respuesta del pago requiere revisión; no se modificó la reserva.");
     }
 
+    private static void ExigirWalletOrigen(Wallet w,PassportBrebRetiro r)
+    {
+        if(r.TipoSujeto=="USUARIO"&&(w.TipoWallet!="PERSONA"||!w.IdPersona.HasValue||r.IdComercio.HasValue)
+            ||r.TipoSujeto=="COMERCIO"&&(w.TipoWallet!="COMERCIO"||w.IdPersona.HasValue||w.IdComercio!=r.IdComercio)
+            ||r.TipoSujeto is not("USUARIO"or"COMERCIO"))throw new InvalidOperationException("El origen del retiro requiere revisión.");
+    }
     private static void ExigirReservaConsistente(WalletSaldo saldo, PassportBrebRetiro retiro)
     {
         if (retiro.Valor <= 0 || saldo.SaldoDisponible < 0 || saldo.SaldoRetenido < retiro.Valor)

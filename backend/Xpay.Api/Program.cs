@@ -83,6 +83,7 @@ builder.Services.AddScoped<PreparacionWalletConfiguracion>();
 builder.Services.AddScoped<PreparacionWalletService>();
 builder.Services.AddScoped<SincronizacionDocumentoVeriffService>();
 builder.Services.AddScoped<BrebService>();
+builder.Services.AddScoped<BrebEnvioService>();
 builder.Services.AddScoped<LibranzaService>();
 builder.Services.AddScoped<LibranzaEmpleadosService>();
 builder.Services.AddScoped<LibranzaAnticipoService>();

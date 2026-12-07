@@ -59,13 +59,14 @@ const ACTIONS: ActionDef[] = [
 
 interface UserPrimaryActionsProps {
   onAction: (action: WalletPrimaryAction) => void;
+  brebEnviosHabilitado?: boolean;
 }
 
 // Acciones principales del hero — presentación pura. No navega ni ejecuta
 // lógica real: cada botón solo notifica la intención vía onAction(key).
 // La conexión real (rutas/handlers de UserWalletPage.tsx) llega en una
 // fase posterior.
-export function UserPrimaryActions({ onAction }: UserPrimaryActionsProps) {
+export function UserPrimaryActions({ onAction, brebEnviosHabilitado = false }: UserPrimaryActionsProps) {
   return (
     <div className="wallet-actions-row" role="group" aria-label="Acciones principales">
       {ACTIONS.map(a => {
@@ -76,10 +77,10 @@ export function UserPrimaryActions({ onAction }: UserPrimaryActionsProps) {
             type="button"
             className="wallet-action-btn"
             onClick={() => onAction(a.key)}
-            aria-label={a.label}
+            aria-label={a.key === 'withdraw-breb-real' && brebEnviosHabilitado ? 'Enviar a llave Bre-B' : a.label}
           >
             <span className="wallet-action-circle"><Icon size={20} /></span>
-            <span className="wallet-action-label">{a.label}</span>
+            <span className="wallet-action-label">{a.key === 'withdraw-breb-real' && brebEnviosHabilitado ? 'Enviar a llave Bre-B' : a.label}</span>
           </button>
         );
       })}

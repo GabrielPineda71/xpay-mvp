@@ -21,7 +21,8 @@ vi.mock('../api/client.ts', async () => {
   const actual = await vi.importActual<typeof import('../api/client.ts')>('../api/client.ts');
   return {
     ...actual,
-    get: (...args: unknown[]) => mockGet(...args),
+    // El carril histórico sólo se ofrece con OFF explícito, no por error HTTP.
+    get: (...args: unknown[]) => args[0] === '/api/breb/envios/config' ? Promise.resolve({ success: true, data: { habilitado: false } }) : mockGet(...args),
     post: (...args: unknown[]) => mockPost(...args),
   };
 });

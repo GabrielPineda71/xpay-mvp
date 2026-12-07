@@ -1,4 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { BrebEnviarLlave } from '../components/wallet/BrebEnviarLlave.tsx';
+import { BrebEnviosConfiguracionAviso } from '../components/wallet/BrebEnviosConfiguracionAviso.tsx';
+import { useBrebEnviosConfig, useEnvioBrebPendiente } from '../hooks/useBrebEnviosConfig.ts';
 import QRCode from 'qrcode';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { get, post, ApiError } from '../api/client.ts';
@@ -251,6 +254,7 @@ interface ComercioScope {
 
 export function MiComercioPage() {
   const { user } = useAuth();
+  const nuevoBreb = useBrebEnviosConfig(user ? String(user.idUsuario) : 'sin-sesion');
 
   // ── Scope operativo — resuelve el comercio dinámicamente vía /api/comercio/mi-scope,
   // nunca por username. Válido para cualquier rol COMERCIO (ADMIN_COMERCIO,
@@ -258,6 +262,7 @@ export function MiComercioPage() {
   const [scope, setScope] = useState<ComercioScope | null>(null);
   const [scopeLoading, setScopeLoading] = useState(true);
   const idComercio = scope?.idComercioExistente;
+  const nuevoBrebPendiente = useEnvioBrebPendiente(user, `/api/breb/envios/comercios/${idComercio ?? 0}`);
   // CAJERO nunca ve saldos del cliente — el backend ya los omite (quedan null);
   // esta bandera solo evita columnas/filas vacías en la UI, no es la protección real.
   const esCajero = scope?.rolComercio === 'CAJERO';
@@ -1108,10 +1113,15 @@ export function MiComercioPage() {
         </>
       )}
 
+      {scope?.puedeEnviarBreb && <BrebEnviosConfiguracionAviso estado={nuevoBreb} />}
+      {(nuevoBreb.habilitado || nuevoBrebPendiente) && scope?.puedeEnviarBreb && user && !!idComercio && <BrebEnviarLlave
+        user={user} base={`/api/breb/envios/comercios/${idComercio}`} permitirNuevo={nuevoBreb.habilitado} saldoDisponible={resumen?.saldoDisponible}
+        nombreOrigen="Wallet del comercio" actualizar={loadData}
+      />}
       {/* ── RETIRAR SALDO DEL COMERCIO (Bre-B) ──────────────────────────── */}
       {/* Visible only for ADMIN_COMERCIO (puedeEnviarBreb) or when scope not loaded (legacy) */}
-      {(scope == null || scope.puedeEnviarBreb) && <hr style={{ margin: '1.5rem 0', borderColor: '#e2e8f0' }} />}
-      {(scope == null || scope.puedeEnviarBreb) && <>
+      {nuevoBreb.conocido && !nuevoBreb.habilitado && !nuevoBrebPendiente && (scope == null || scope.puedeEnviarBreb) && <hr style={{ margin: '1.5rem 0', borderColor: '#e2e8f0' }} />}
+      {nuevoBreb.conocido && !nuevoBreb.habilitado && !nuevoBrebPendiente && (scope == null || scope.puedeEnviarBreb) && <>
       <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#2d3748' }}>Retirar saldo del comercio</h3>
       <div className="breb-section">
         <span className="breb-sandbox-badge">Sandbox Passport — retiro simulado, sin dinero real</span>
