@@ -374,6 +374,9 @@ public sealed class AccesoNegocioInvitacionSqlTests
         internal readonly Clock Clock=new();
         private readonly HashSet<long> genericTokenUsers=[];
         private readonly HashSet<long> extraCompanies=[];
+        private readonly List<long> reservedUsers=[],reservedPeople=[],reservedMerchants=[];
+        private long[] previousCompanyMaps=[],previousAllies=[];
+        private string? previousDemoSnapshot;
         internal long Actor,Unit,Ally,Site,Request,Company,Access,User,Person,Merchant,MerchantWallet;
         internal bool IsCompany;
         private readonly string suffix=Guid.NewGuid().ToString("N")[..12];
@@ -499,13 +502,56 @@ public sealed class AccesoNegocioInvitacionSqlTests
         }
         internal async Task<InvitacionNegocioPublicaResponse> PublicPreview(string token)
         {await using var db=ServiceDb();return await Service(db).ConsultarInvitacionAsync(token);}
+        private async Task<string> LegacyDemoSnapshot()
+        {
+            await using var db=Open();
+            var companies=await db.LibranzaUsuariosEmpresa.AsNoTracking().Where(x=>previousCompanyMaps.Contains(x.IdUsuarioEmpresa))
+                .OrderBy(x=>x.IdUsuarioEmpresa).ToListAsync();
+            var allies=await db.ComerciosAliados.AsNoTracking().Where(x=>previousAllies.Contains(x.IdComercioAliado))
+                .OrderBy(x=>x.IdComercioAliado).ToListAsync();
+            return JsonSerializer.Serialize(new{companies,allies});
+        }
+        private async Task ReserveLegacyDemoIdentities()
+        {
+            // Historical migrations retain orphan demo references (company
+            // user12, ally1->merchant2). They must neither become this fixture's
+            // identity/scope nor be repaired/deleted by a successful cleanup.
+            await using var db=Open();
+            previousCompanyMaps=await db.LibranzaUsuariosEmpresa.Select(x=>x.IdUsuarioEmpresa).ToArrayAsync();
+            previousAllies=await db.ComerciosAliados.Select(x=>x.IdComercioAliado).ToArrayAsync();
+            previousDemoSnapshot=await LegacyDemoSnapshot();
+            var lastReferencedUser=await db.LibranzaUsuariosEmpresa.Select(x=>(long?)x.IdUsuario)
+                .Concat(db.LibranzaEmpleadoUsuarios.Select(x=>(long?)x.IdUsuario))
+                .Concat(db.ComercioUsuariosSolicitados.Select(x=>x.IdUsuario)).MaxAsync()??0;
+            var userIdentity=await db.Database.SqlQueryRaw<long>("SELECT CONVERT(bigint,IDENT_CURRENT('dbo.usuarios')) AS Value").SingleAsync();
+            Assert.InRange(Math.Max(0,lastReferencedUser-userIdentity),0,1000);
+            while(userIdentity<lastReferencedUser)
+            {
+                var person=new Persona{IdUnidadNegocio=Unit,PrimerNombre="SYNTHETIC RESERVED ID",Celular="",Estado="ACTIVA",FechaCreacion=Clock.UtcNow};
+                db.Personas.Add(person);await db.SaveChangesAsync();reservedPeople.Add(person.IdPersona);
+                var user=new Usuario{IdPersona=person.IdPersona,NombreUsuario="reserved_"+suffix+"_"+reservedPeople.Count.ToString(CultureInfo.InvariantCulture),
+                    PasswordHash="unusable-synthetic-reservation",Estado="INACTIVO",EmailVerificado=false,EstadoKycActual="NO_INICIADO",FechaCreacion=Clock.UtcNow};
+                db.Usuarios.Add(user);await db.SaveChangesAsync();reservedUsers.Add(user.IdUsuario);userIdentity=user.IdUsuario;
+            }
+            var lastReferencedMerchant=await db.ComerciosAliados.Select(x=>x.IdComercioExistente)
+                .Concat(db.ComercioUsuarios.Select(x=>x.IdComercioExistente)).MaxAsync()??0;
+            var merchantIdentity=await db.Database.SqlQueryRaw<long>("SELECT CONVERT(bigint,IDENT_CURRENT('dbo.comercios')) AS Value").SingleAsync();
+            Assert.InRange(Math.Max(0,lastReferencedMerchant-merchantIdentity),0,1000);
+            while(merchantIdentity<lastReferencedMerchant)
+            {
+                var merchant=new Comercio{IdUnidadNegocio=Unit,NombreComercial="SYNTHETIC RESERVED ID",Nit="RESERVED-"+suffix+"_"+reservedMerchants.Count.ToString(CultureInfo.InvariantCulture),
+                    Estado="INACTIVO",FechaCreacion=Clock.UtcNow};
+                db.Comercios.Add(merchant);await db.SaveChangesAsync();reservedMerchants.Add(merchant.IdComercio);merchantIdentity=merchant.IdComercio;
+            }
+        }
         internal static async Task<Fixture> Start(string cs,bool company=false)
         {
             var f=new Fixture(cs){IsCompany=company};
             try
             {
-                f.Actor=(await f.Accounts.CuentaAsync(publica:false,rol:"ADMIN_XPAY")).Usuario;
                 await using(var db=f.Open())f.Unit=await db.Database.SqlQueryRaw<long>("SELECT id_unidad_negocio AS Value FROM unidades_negocio WHERE codigo='XPAY_COL' AND estado='ACTIVA'").SingleAsync();
+                await f.ReserveLegacyDemoIdentities();
+                f.Actor=(await f.Accounts.CuentaAsync(publica:false,rol:"ADMIN_XPAY")).Usuario;
                 if(company)
                 {
                     await using var db=f.Open();var c=new LibranzaEmpresaConvenio{NombreEmpresa=f.Name,Nit="BIZ-"+f.suffix,
@@ -589,8 +635,9 @@ public sealed class AccesoNegocioInvitacionSqlTests
                 var people=await db.Usuarios.Where(x=>users.Contains(x.IdUsuario)).Select(x=>x.IdPersona).ToArrayAsync();
                 await db.UsuarioTokens.Where(x=>users.Contains(x.IdUsuario)||genericTokenUsers.Contains(x.IdUsuario)).ExecuteDeleteAsync();
                 await db.InvitacionesAccesoNegocio.Where(x=>access.Contains(x.IdAcceso)).ExecuteDeleteAsync();
-                await db.ComercioUsuarios.Where(x=>users.Contains(x.IdUsuario)||x.IdComercioAliado==Ally&&Ally>0).ExecuteDeleteAsync();
-                await db.LibranzaUsuariosEmpresa.Where(x=>users.Contains(x.IdUsuario)).ExecuteDeleteAsync();
+                await db.ComercioUsuarios.Where(x=>x.IdComercioAliado==Ally&&Ally>0&&x.CreatedByUsuario==Actor).ExecuteDeleteAsync();
+                await db.LibranzaUsuariosEmpresa.Where(x=>x.CreatedByUsuario==Actor
+                    &&(x.IdConvenio==Company&&Company>0||extraCompanies.Contains(x.IdConvenio))).ExecuteDeleteAsync();
                 await db.AccesosNegocio.Where(x=>access.Contains(x.IdAcceso)).ExecuteDeleteAsync();
                 await db.ComercioUsuariosSolicitados.Where(x=>x.IdComercioAliado==Ally&&Ally>0).ExecuteDeleteAsync();
                 await db.ComercioEstablecimientos.Where(x=>x.IdComercioAliado==Ally&&Ally>0).ExecuteDeleteAsync();
@@ -605,8 +652,12 @@ public sealed class AccesoNegocioInvitacionSqlTests
                 await db.UsuarioRoles.Where(x=>users.Contains(x.IdUsuario)).ExecuteDeleteAsync();
                 await db.Usuarios.Where(x=>users.Contains(x.IdUsuario)).ExecuteDeleteAsync();
                 await db.Personas.Where(x=>people.Contains(x.IdPersona)).ExecuteDeleteAsync();
+                await db.Comercios.Where(x=>reservedMerchants.Contains(x.IdComercio)).ExecuteDeleteAsync();
+                await db.Usuarios.Where(x=>reservedUsers.Contains(x.IdUsuario)).ExecuteDeleteAsync();
+                await db.Personas.Where(x=>reservedPeople.Contains(x.IdPersona)).ExecuteDeleteAsync();
             }
             await Accounts.DisposeAsync();
+            if(previousDemoSnapshot is not null)Assert.Equal(previousDemoSnapshot,await LegacyDemoSnapshot());
         }
     }
     private sealed class CrashAfterActivation:SaveChangesInterceptor
