@@ -445,8 +445,14 @@ public sealed class AccesoNegocioInvitacionSqlTests
         internal async Task<AccesoNegocioAdminResponse> Invite(string? review=null)
         {
             var revision=review??(await Preview()).Revision;await using var db=ServiceDb();var s=Service(db);
-            var response=!IsCompany?await s.InvitarComercioAsync(Ally,Request,Actor,new(UserName,revision))
-                :await s.InvitarEmpresaAsync(Company,Actor,new(UserName,Email,"SYNTHETIC BUSINESS ADMIN",revision));
+            AccesoNegocioAdminResponse response;
+            try
+            {
+                response=!IsCompany?await s.InvitarComercioAsync(Ally,Request,Actor,new(UserName,revision))
+                    :await s.InvitarEmpresaAsync(Company,Actor,new(UserName,Email,"SYNTHETIC BUSINESS ADMIN",revision));
+            }
+            catch(InvalidOperationException ex)
+            {throw new InvalidOperationException(ex.Message+" Synthetic fixture diagnostic: "+await FailureSnapshot(revision),ex);}
             Access=response.IdAcceso!.Value;User=response.IdUsuario!.Value;
             await using var read=Open();Person=await read.Usuarios.Where(x=>x.IdUsuario==User).Select(x=>x.IdPersona).SingleAsync();return response;
         }
@@ -459,7 +465,38 @@ public sealed class AccesoNegocioInvitacionSqlTests
         internal string Token()=>Regex.Match(Sender.Messages.Last().CuerpoTexto,@"#token=([A-Za-z0-9_-]{43})").Groups[1].Value;
         internal AceptarInvitacionNegocioRequest Acceptance(string token)=>new(token,"Synthetic#Strong26","Synthetic#Strong26",true,true,"1.3","1.3");
         internal async Task<AceptacionInvitacionNegocioResponse> Accept(string? token=null)
-        {await using var db=ServiceDb();return await Service(db).AceptarInvitacionAsync(Acceptance(token??Token()),null);}
+        {
+            await using var db=ServiceDb();
+            try{return await Service(db).AceptarInvitacionAsync(Acceptance(token??Token()),null);}
+            catch(InvalidOperationException ex)
+            {throw new InvalidOperationException(ex.Message+" Synthetic fixture diagnostic: "+await FailureSnapshot(null),ex);}
+        }
+        // Failure-only evidence for the disposable synthetic fixture. No token,
+        // password, email, document or provider value is included; no retry or
+        // mutation can turn a failed invariant into a pass.
+        private async Task<string> FailureSnapshot(string? suppliedReview)
+        {
+            try{return await FailureSnapshotCore(suppliedReview);}
+            catch(Exception ex){return JsonSerializer.Serialize(new{snapshotUnavailable=ex.GetType().Name});}
+        }
+        private async Task<string> FailureSnapshotCore(string? suppliedReview)
+        {
+            await using var read=Open();var preview=await Preview();
+            var requested=await read.ComercioUsuariosSolicitados.AsNoTracking().Where(x=>x.IdUsuarioSolicitado==Request)
+                .Select(x=>new{x.IdUsuario,x.IdEstablecimiento,x.Estado,x.RolSolicitado}).SingleOrDefaultAsync();
+            var ally=await read.ComerciosAliados.AsNoTracking().Where(x=>x.IdComercioAliado==Ally)
+                .Select(x=>new{x.IdComercioExistente,x.Estado,x.FechaInicioConvenio,x.FechaFinConvenio}).SingleOrDefaultAsync();
+            var site=await read.ComercioEstablecimientos.AsNoTracking().Where(x=>x.IdEstablecimiento==Site)
+                .Select(x=>new{x.IdComercioAliado,x.Estado}).SingleOrDefaultAsync();
+            var merchant=await read.Comercios.AsNoTracking().Where(x=>x.IdComercio==Merchant)
+                .Select(x=>new{x.IdUnidadNegocio,x.Estado,x.IdWalletComercio}).SingleOrDefaultAsync();
+            var wallets=await read.Wallets.AsNoTracking().Where(x=>x.IdComercio==Merchant&&Merchant>0)
+                .Select(x=>new{x.IdWallet,x.IdUnidadNegocio,x.IdPersona,x.TipoWallet,x.Estado}).ToListAsync();
+            var invitation=await read.InvitacionesAccesoNegocio.AsNoTracking().Where(x=>x.IdAcceso==Access)
+                .OrderByDescending(x=>x.IdInvitacion).Select(x=>new{x.RevisionScope,x.EstadoEnvio,x.FechaUso,x.FechaInvalidacion,x.FechaExpiracion}).FirstOrDefaultAsync();
+            return JsonSerializer.Serialize(new{Clock.UtcNow,systemUtc=DateTime.UtcNow,Unit,Ally,Site,Request,Merchant,MerchantWallet,User,Access,
+                suppliedReview,preview=new{preview.Estado,preview.Mensaje,preview.PuedeInvitar,preview.Revision},requested,ally,site,merchant,wallets,invitation});
+        }
         internal async Task<InvitacionNegocioPublicaResponse> PublicPreview(string token)
         {await using var db=ServiceDb();return await Service(db).ConsultarInvitacionAsync(token);}
         internal static async Task<Fixture> Start(string cs,bool company=false)
