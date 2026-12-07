@@ -70,7 +70,7 @@ internal sealed class BrebDestinoOperacionFixture(string cs, bool merchant) : IA
             await db.WalletSaldos.Where(x => x.IdWallet == Wallet).ExecuteDeleteAsync();
             await db.Wallets.Where(x => x.IdWallet == Wallet).ExecuteDeleteAsync();
             var suffix = Guid.NewGuid().ToString("N");
-            var c = new Comercio { IdUnidadNegocio = Unit, NombreComercial = "DEST_SYNTHETIC_" + suffix, Nit = "SYNTHETIC-" + suffix,
+            var c = new Comercio { IdUnidadNegocio = Unit, NombreComercial = "DEST_SYNTHETIC_" + suffix, Nit = "SYN" + suffix[..12],
                 Estado = "ACTIVO", FechaCreacion = DateTime.UtcNow };
             db.Comercios.Add(c); await db.SaveChangesAsync(); Merchant = c.IdComercio;
             var w = new Wallet { IdUnidadNegocio = Unit, IdComercio = Merchant, TipoWallet = "COMERCIO", Estado = "ACTIVA", NombreWallet = "Synthetic destination merchant", FechaCreacion = DateTime.UtcNow };
