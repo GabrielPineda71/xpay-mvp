@@ -110,7 +110,7 @@ IF EXISTS(SELECT 1 FROM sys.identity_columns c WHERE c.object_id IN(OBJECT_ID('d
  AND (CONVERT(BIGINT,c.seed_value)<>1 OR CONVERT(BIGINT,c.increment_value)<>1 OR c.is_not_for_replication<>0))
     THROW 51066, 'Operational accounts: identity drift.', 1;
 
-DECLARE @indexes TABLE(tabla SYSNAME,nombre SYSNAME,unico BIT,pk BIT,clustered TINYINT,filtro NVARCHAR(200));
+DECLARE @indexes TABLE(tabla SYSNAME,nombre SYSNAME,unico BIT,pk BIT,index_type TINYINT,filtro NVARCHAR(200));
 INSERT @indexes VALUES
  ('cuentas_operativas_negocio','pk_con',1,1,1,NULL),('cuentas_operativas_negocio','uq_con_usuario',1,0,2,NULL),
  ('cuentas_operativas_negocio','uq_con_solicitud',1,0,2,N'[id_solicitud_usuario_comercio] IS NOT NULL'),
@@ -123,7 +123,7 @@ INSERT @keys VALUES
  ('invitaciones_acceso_negocio','uq_ian_hash','token_hash',1),('invitaciones_acceso_negocio','ix_ian_acceso_fecha','id_acceso',1),
  ('invitaciones_acceso_negocio','ix_ian_acceso_fecha','fecha_creacion',2);
 IF EXISTS(SELECT 1 FROM @indexes x LEFT JOIN sys.indexes i ON i.object_id=OBJECT_ID('dbo.'+x.tabla) AND i.name=x.nombre
- WHERE i.index_id IS NULL OR i.is_unique<>x.unico OR i.is_primary_key<>x.pk OR i.type<>x.clustered
+ WHERE i.index_id IS NULL OR i.is_unique<>x.unico OR i.is_primary_key<>x.pk OR i.type<>x.index_type
  OR i.is_disabled<>0 OR i.is_hypothetical<>0 OR i.is_unique_constraint<>0
  OR (x.filtro IS NULL AND (i.has_filter<>0 OR i.filter_definition IS NOT NULL))
  OR (x.filtro IS NOT NULL AND (i.has_filter<>1 OR i.filter_definition IS NULL
