@@ -253,7 +253,7 @@ public sealed class PrivatePilotSqlTests
     {
         internal Guid IdCobro=Guid.NewGuid(),IdPago=Guid.NewGuid();internal int Posts,Gets;internal bool FailCreate,Paid;
         internal PilotOrder? Order;
-        public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string retorno,CancellationToken ct)
+        public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string? retorno,CancellationToken ct)
         {Interlocked.Increment(ref Posts);Order=p;if(FailCreate)throw new HttpRequestException("Synthetic response lost.");return Task.FromResult<PrivatePilotSnapshot?>(Snapshot(p));}
         public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid id,CancellationToken ct)
         {Interlocked.Increment(ref Gets);return Task.FromResult(Order is null?null:Snapshot(Order));}

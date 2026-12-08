@@ -161,7 +161,7 @@ public sealed class ComercioPasarelaCobrosService(
                 throw new IdempotencyUnavailableException("Estamos comprobando el acceso al comercio.");
             // One lock for the dedicated integration bounds direct API calls across orders/instances.
             // Historical intent replays below return before the new-emission switch/quota check.
-            if (PasarelaPilotoEmisionPolicy.EsPrivado(config))
+            if (await RequiereCupoPilotoAsync(idIntegracion,ct))
             {
                 if (await AppLockHelper.AdquirirAsync(db, $"XPAY:PASARELA:PILOTO:{config[PasarelaPilotoEmisionPolicy.Prefix + "INTEGRATION_ID"]}", ct) < 0)
                     throw new IdempotencyUnavailableException("La prueba está preparando un pedido.");
@@ -412,13 +412,22 @@ public sealed class ComercioPasarelaCobrosService(
         }
     }
 
+    private async Task<bool> RequiereCupoPilotoAsync(long? integrationId,CancellationToken ct)
+    {
+        if(PasarelaPilotoEmisionPolicy.EsPrivado(config))return true;
+        if(!integrationId.HasValue||string.IsNullOrEmpty(config[PasarelaPilotoEmisionPolicy.Prefix+"INLINE_ENABLED"]))return false;
+        var id=await db.PasarelaIntegraciones.AsNoTracking().Where(x=>x.IdIntegracion==integrationId)
+            .Select(x=>(Guid?)x.IdPublico).SingleOrDefaultAsync(ct);
+        return PasarelaPilotoEmisionPolicy.EsIntegracionInlineAdministrada(config,id);
+    }
+
     private async Task<int> ExigirSolicitudPilotoAsync(ComercioScope scope, CrearCobroPasarelaRequest request,
         long? integrationId, Guid intento, CancellationToken ct)
     {
-        if (!PasarelaPilotoEmisionPolicy.EsPrivado(config)) return 0;
         var integration = integrationId.HasValue
             ? await db.PasarelaIntegraciones.AsNoTracking().SingleOrDefaultAsync(x => x.IdIntegracion == integrationId, ct) : null;
         var maximum = PasarelaPilotoEmisionPolicy.ExigirSolicitud(config, scope, request, integration, DateTimeOffset.UtcNow);
+        if(maximum==0)return 0;
         // Direct API-key holders cannot mint a public checkout merely by inventing
         // a PILOT-shaped reference. The private store must have committed this order first.
         var owned = await db.Database.SqlQuery<int>($"""

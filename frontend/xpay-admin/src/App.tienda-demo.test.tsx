@@ -1,0 +1,23 @@
+import {beforeEach,afterEach,it,expect,vi} from 'vitest';
+import {render,screen,waitFor} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import App from './App.tsx';
+import {ApiError} from './api/client.ts';
+const m=vi.hoisted(()=>({get:vi.fn(),post:vi.fn()}));
+vi.mock('./api/client.ts',async()=>({...await vi.importActual('./api/client.ts'),get:m.get,post:m.post}));
+vi.mock('qrcode',()=>({default:{toDataURL:vi.fn().mockResolvedValue('data:image/png;base64,c3ludGhldGlj')}}));
+const actor={idUsuario:301,idPersona:0,usuario:'demo-operator',token:'synthetic-business',estado:'ACTIVO',roles:['COMERCIO'],requiereCambioClave:false,requierePerfil:false};
+const config={disponible:true,producto:'Compra demo',monto:5000,moneda:'COP',comercio:'Comercio demostración',idEstablecimiento:41,nombreEstablecimiento:'Sede norte',puedeCrear:true,maxPedidos:1,pedidosCreados:0};
+const pedido={id:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',producto:'Compra demo',monto:5000,moneda:'COP',referencia:'DEMO-01',comercio:'Comercio demostración',idEstablecimiento:41,nombreEstablecimiento:'Sede norte',estado:'PENDING',completado:false,qrData:'synthetic-not-payable',venceUtc:'2099-01-01T00:00:00Z'};
+beforeEach(()=>{localStorage.clear();sessionStorage.clear();localStorage.setItem('xpay_user',JSON.stringify(actor));localStorage.setItem('xpay_token',actor.token);window.history.replaceState({},'','/comercio/tienda-demo');m.get.mockReset().mockImplementation((p:string)=>{
+ if(p==='/api/comercio/mi-scope')return Promise.resolve({success:true,data:{idUsuario:301,rolComercio:'ADMIN_COMERCIO',idComercioExistente:31,idComercioAliado:21}});
+ if(p==='/api/comercio/tienda-demo/configuracion')return Promise.resolve({success:true,data:config});
+ if(p==='/api/comercio/tienda-demo/pedido-actual')return Promise.reject(new ApiError('no order',404));
+ if(p.includes('/api/comercio/tienda-demo/pedidos/'))return Promise.resolve({success:true,data:pedido});
+ if(p.endsWith('/capacidades'))return Promise.resolve({success:true,data:{fullGatewayAvailable:true}});
+ if(p.includes('ultimo-id'))return Promise.resolve({success:true,data:{idVentaQr:0}});
+ return Promise.resolve({success:true,data:[]});
+ });m.post.mockReset().mockResolvedValue({success:true,data:pedido});});
+afterEach(()=>vi.unstubAllEnvs());
+it('ruta privada y menú autorizados permiten crear un pedido demo sin Persona ni SSO adicional',async()=>{render(<App/>);await screen.findByRole('heading',{name:'Tienda demo XPAY'});expect(await screen.findByRole('link',{name:'Tienda demo'})).toHaveAttribute('href','/comercio/tienda-demo');const button=screen.getByRole('button',{name:'Comprar con XPAY'});await waitFor(()=>expect(button).toBeEnabled());await userEvent.click(button);await screen.findByRole('img',{name:'QR bancario de tu pedido demo'});expect(m.post).toHaveBeenCalledTimes(1);expect(m.post.mock.calls[0][0]).toBe('/api/comercio/tienda-demo/pedidos');expect(Object.keys(m.post.mock.calls[0][1])).toEqual(['intento']);expect(m.get.mock.calls.some(([p])=>/kyc|mi-perfil|mi-wallet|piloto-tienda\/acceso/.test(p))).toBe(false);expect(window.location.pathname).toBe('/comercio/tienda-demo/pedido/'+pedido.id);});
+it('operador no autorizado no recibe el enlace ni datos del comercio desde la demo',async()=>{m.get.mockImplementation((p:string)=>p==='/api/comercio/mi-scope'?Promise.resolve({success:true,data:{rolComercio:'ADMIN_COMERCIO'}}):Promise.reject(new ApiError('Tienda demo no disponible.',403)));render(<App/>);await screen.findByText('Tu perfil no tiene permiso para esta opción.');expect(screen.queryByRole('link',{name:'Tienda demo'})).not.toBeInTheDocument();expect(screen.queryByText('Comercio demostración')).not.toBeInTheDocument();expect(m.post).not.toHaveBeenCalled();});

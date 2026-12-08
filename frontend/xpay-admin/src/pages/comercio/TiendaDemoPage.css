@@ -1,0 +1,8 @@
+.tienda-demo .tienda-demo-comercio { display:flex; flex-wrap:wrap; gap:8px 20px; align-items:baseline; margin:0 0 20px; }
+.tienda-demo .tienda-demo-comercio span { color:var(--pc-muted); }
+.tienda-demo .tienda-demo-eyebrow { letter-spacing:.08em; font-size:.78rem; font-weight:750; color:#096c76; }
+.tienda-demo .tienda-demo-referencia { overflow-wrap:anywhere; font-size:.9rem; color:var(--pc-muted); }
+.tienda-demo .tienda-demo-comprar { width:100%; margin:10px 0 18px; }
+.tienda-demo .tienda-demo-instruccion { margin:16px 0 8px; }
+.tienda-demo .pasarela-panel { max-width:680px; margin-left:auto; margin-right:auto; }
+@media(max-width:640px) { .tienda-demo .tienda-demo-comercio { flex-direction:column; gap:3px; } }

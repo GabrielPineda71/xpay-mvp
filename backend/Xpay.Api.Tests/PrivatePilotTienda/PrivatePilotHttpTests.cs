@@ -59,14 +59,33 @@ public sealed class PrivatePilotHttpTests
         request.Headers.Add("X-XPAY-Signature",PasarelaWebhookSignature.Sign(PrivatePilotPureTests.Policy().Require().WebhookSecret,ts,id,raw));
         using var callback=await host.Client.SendAsync(request);Assert.Equal(HttpStatusCode.OK,callback.StatusCode);Assert.Contains("\"signature\"",await callback.Content.ReadAsStringAsync());
     }
+    [Fact]public async Task Inline_native_endpoints_require_existing_bearer_never_bootstrap_cookies_and_callback_stays_signed()
+    {
+        await using var host=await Host.Start(inline:true);
+        using(var anonymous=await host.Send(HttpMethod.Get,"/api/comercio/tienda-demo/configuracion"))
+            Assert.Equal(HttpStatusCode.Unauthorized,anonymous.StatusCode);
+        using(var cookieOnly=await host.Send(HttpMethod.Get,"/api/comercio/tienda-demo/configuracion",cookie:PrivatePilotPolicy.Cookie+"=not-a-bearer"))
+            Assert.Equal(HttpStatusCode.Unauthorized,cookieOnly.StatusCode);
+        using(var oldBootstrap=await host.Send(HttpMethod.Post,"/api/piloto-tienda/acceso",jwt:true,origin:PrivatePilotPolicy.Frontend))
+        {Assert.Equal(HttpStatusCode.NotFound,oldBootstrap.StatusCode);Assert.False(oldBootstrap.Headers.Contains("Set-Cookie"));}
+        host.Access.Revoked=true;
+        using(var revoked=await host.Send(HttpMethod.Post,"/api/comercio/tienda-demo/pedidos",jwt:true,origin:PrivatePilotPolicy.Frontend,body:"{\"intento\":\"74ec1520-dc2a-43b6-ad67-a40d16b14b36\"}"))
+            Assert.Equal(HttpStatusCode.Forbidden,revoked.StatusCode); // Before the no-SQL store can be reached.
+        var id=Guid.NewGuid();var raw=JsonSerializer.Serialize(new{type="integration.challenge",eventId=id,createdAt=DateTime.UtcNow,challenge=new string('c',43)});
+        var ts=DateTimeOffset.UtcNow.ToUnixTimeSeconds();using var request=new HttpRequestMessage(HttpMethod.Post,"/piloto-tienda/api/xpay/eventos"){Content=new StringContent(raw,Encoding.UTF8,"application/json")};
+        request.Headers.Add("X-XPAY-Timestamp",ts.ToString());request.Headers.Add("X-XPAY-Event-Id",id.ToString("D"));
+        request.Headers.Add("X-XPAY-Signature",PasarelaWebhookSignature.Sign(PrivatePilotPureTests.Policy(PrivatePilotInlineTests.Settings()).Require().WebhookSecret,ts,id,raw));
+        using var callback=await host.Client.SendAsync(request);Assert.Equal(HttpStatusCode.OK,callback.StatusCode);
+        Assert.Contains("\"signature\"",await callback.Content.ReadAsStringAsync());Assert.False(callback.Headers.Contains("Set-Cookie"));
+    }
     private sealed class Host: IAsyncDisposable
     {
         private const string Secret="synthetic-private-pilot-jwt-key-over-32-bytes-2026";
         private WebApplication app=null!;internal HttpClient Client=null!;internal Access Access=new();internal Clock Clock=new();
-        internal static async Task<Host> Start()
+        internal static async Task<Host> Start(bool inline=false)
         {
             var h=new Host();var b=WebApplication.CreateBuilder(new WebApplicationOptions{EnvironmentName="Production"});b.Logging.ClearProviders();b.WebHost.UseUrls("http://127.0.0.1:0");
-            var settings=PrivatePilotPureTests.Settings();b.Configuration.AddInMemoryCollection(settings);
+            var settings=inline?PrivatePilotInlineTests.Settings():PrivatePilotPureTests.Settings();b.Configuration.AddInMemoryCollection(settings);
             b.Services.AddSingleton<IAmbienteXpay>(new PrivatePilotPureTests.Env("Production"));
             b.Services.AddPrivatePilotTienda(b.Configuration);b.Services.RemoveAll<IHostedService>();b.Services.AddSingleton<IPrivatePilotAccess>(h.Access);
             b.Services.AddSingleton(ControlesFinancierosPrueba.Habilitado());
@@ -81,7 +100,7 @@ public sealed class PrivatePilotHttpTests
             b.Services.AddControllers().AddApplicationPart(typeof(PrivatePilotStoreController).Assembly).ConfigureApplicationPartManager(m=>{m.FeatureProviders.Clear();m.FeatureProviders.Add(new OnlyPilot());});
             h.app=b.Build();
             // Test-only transport adaptation: Kestrel stays on loopback. Real source never trusts request headers to do this.
-            h.app.Use(async(c,next)=>{c.Request.Scheme="https";c.Request.Host=new("api.xpaycol.com");await next();});
+            h.app.Use(async(c,next)=>{c.Request.Scheme="https";c.Request.Host=new(inline?"xpay-api-prod.azurewebsites.net":"api.xpaycol.com");await next();});
             h.app.UseRouting();h.app.UseCors("FrontendCorsPolicy");h.app.UseAuthentication();h.app.UseRateLimiter();h.app.UseAuthorization();h.app.MapControllers();
             h.app.MapGet("/auth-only",()=>"JWT only").RequireAuthorization();
             await h.app.StartAsync();h.Client=new(new HttpClientHandler{UseCookies=false,AllowAutoRedirect=false}){BaseAddress=new Uri(h.app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single())};
@@ -105,7 +124,7 @@ public sealed class PrivatePilotHttpTests
     private sealed class Clock:TimeProvider
     {private DateTimeOffset now=DateTimeOffset.UtcNow;public override DateTimeOffset GetUtcNow()=>now;public void Advance(TimeSpan value)=>now+=value;}
     private sealed class OnlyPilot:ControllerFeatureProvider
-    {protected override bool IsController(TypeInfo t)=>t.AsType()==typeof(PrivatePilotAccessController)||t.AsType()==typeof(PrivatePilotStoreController);}
+    {protected override bool IsController(TypeInfo t)=>t.AsType()==typeof(PrivatePilotAccessController)||t.AsType()==typeof(PrivatePilotStoreController)||t.AsType()==typeof(PrivatePilotBearerController);}
     private sealed class _NeverClient:IPrivatePilotClient
-    {public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string u,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid key,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");public Task<PrivatePilotSnapshot?> ObtenerAsync(Guid key,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");}
+    {public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string? u,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid key,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");public Task<PrivatePilotSnapshot?> ObtenerAsync(Guid key,CancellationToken ct)=>throw new Xunit.Sdk.XunitException("No provider call in auth tests.");}
 }

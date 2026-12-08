@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Xpay.Api.Data;
 using Xpay.Api.Integrations.Pasarela;
 using Xpay.Api.Models;
+using Xpay.Api.Common;
 
 namespace Xpay.Api.Services;
 
@@ -49,15 +50,20 @@ public sealed class PasarelaNotificacionWriter(XpayDbContext db) : IPasarelaNoti
 
 /// <summary>Durable leases; at-least-once delivery. Recipients must atomically deduplicate the stable event ID.</summary>
 public sealed class PasarelaNotificacionWorker(XpayDbContext db, PasarelaIntegracionService integrations,
-    IPasarelaCallbackTransport transport, IConfiguration configuration)
+    IPasarelaCallbackTransport transport, IConfiguration configuration, IAmbienteXpay environment)
 {
     public const string WorkerFlag = "XPAY_PASARELA_NOTIFICACIONES_ENABLED";
     public async Task<int> EjecutarLoteAsync(CancellationToken ct)
     {
         if (!Enabled(configuration[PasarelaIntegracionService.FeatureFlag]) || !Enabled(configuration[WorkerFlag])) return 0;
+        var allowed = PasarelaNotificacionDeliveryPolicy.AllowedIds(configuration, environment);
+        if (allowed is { Length: 0 }) return 0;
         var now = DateTime.UtcNow;
-        var ids = await db.PasarelaNotificaciones.AsNoTracking().Where(x => x.Estado == "PENDING"
-            && x.ProximoIntentoUtc <= now && (x.LeaseHastaUtc == null || x.LeaseHastaUtc < now))
+        var candidates = db.PasarelaNotificaciones.AsNoTracking().Where(x => x.Estado == "PENDING"
+            && x.ProximoIntentoUtc <= now && (x.LeaseHastaUtc == null || x.LeaseHastaUtc < now));
+        if (allowed is not null)
+            candidates = candidates.Where(x => db.PasarelaIntegraciones.Any(i => i.IdIntegracion == x.IdIntegracion && allowed.Contains(i.IdPublico)));
+        var ids = await candidates
             .OrderBy(x => x.ProximoIntentoUtc).Select(x => x.IdNotificacion).Take(10).ToListAsync(ct);
         var delivered = 0;
         foreach (var id in ids)
@@ -77,7 +83,8 @@ public sealed class PasarelaNotificacionWorker(XpayDbContext db, PasarelaIntegra
             try
             {
                 var integration = await db.PasarelaIntegraciones.AsNoTracking().SingleAsync(x => x.IdIntegracion == row.IdIntegracion, ct);
-                if (!await integrations.PuedeEntregarAsync(integration, ct)) failure = "INTEGRATION_UNAVAILABLE";
+                if (allowed is not null && !allowed.Contains(integration.IdPublico)) failure = "INTEGRATION_NOT_SELECTED";
+                else if (!await integrations.PuedeEntregarAsync(integration, ct)) failure = "INTEGRATION_UNAVAILABLE";
                 else
                 {
                     var cobro = await db.PasarelaCobros.AsNoTracking().SingleOrDefaultAsync(x => x.IdCobro == row.IdCobro

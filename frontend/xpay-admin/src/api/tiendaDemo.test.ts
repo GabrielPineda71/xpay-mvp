@@ -1,0 +1,18 @@
+import { beforeEach,it,expect,vi } from 'vitest';
+import { ApiError } from './client.ts';
+import { consultarConfigTiendaDemo, consultarPedidoActualTiendaDemo, consultarIntentoTiendaDemo, consultarPedidoTiendaDemo, crearPedidoTiendaDemo, validarConfigTiendaDemo, validarPedidoTiendaDemo } from './tiendaDemo.ts';
+const mocked=vi.hoisted(()=>({get:vi.fn(),post:vi.fn()}));
+vi.mock('./client.ts',async()=>({...await vi.importActual('./client.ts'),get:mocked.get,post:mocked.post}));
+const actor={idUsuario:301,token:'synthetic-only',roles:['COMERCIO'],estado:'ACTIVO',requiereCambioClave:false};
+const id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const config={disponible:true as const,producto:'Producto demo',monto:5000,moneda:'COP' as const,comercio:'Comercio demo',idEstablecimiento:41,nombreEstablecimiento:'Sede demo',puedeCrear:true,maxPedidos:1,pedidosCreados:0};
+const pedido={id,producto:'Producto demo',monto:5000,moneda:'COP' as const,referencia:'DEMO-001',comercio:'Comercio demo',idEstablecimiento:41,nombreEstablecimiento:'Sede demo',estado:'PENDING' as const,completado:false,qrData:'synthetic-not-a-payment',venceUtc:'2099-01-01T00:00:00Z'};
+beforeEach(()=>{localStorage.clear();localStorage.setItem('xpay_user',JSON.stringify({...actor,idPersona:0}));localStorage.setItem('xpay_token',actor.token);mocked.get.mockReset().mockResolvedValue({success:true,data:pedido});mocked.post.mockReset().mockResolvedValue({success:true,data:pedido});});
+it('lee configuración por el API nativo sin cookie bootstrap ni clave de integración',async()=>{mocked.get.mockResolvedValue({success:true,data:config});expect(await consultarConfigTiendaDemo(actor)).toEqual(config);expect(mocked.get).toHaveBeenCalledExactlyOnceWith('/api/comercio/tienda-demo/configuracion');});
+it('creación envía sólo intento y fija en memoria el Bearer del actor',async()=>{await crearPedidoTiendaDemo(actor,id);expect(mocked.post).toHaveBeenCalledExactlyOnceWith('/api/comercio/tienda-demo/pedidos',{intento:id},{Authorization:'Bearer synthetic-only'},30000);});
+it('404 de intento y pedido actual son ausencia de resultado visible, sin nuevo POST',async()=>{mocked.get.mockRejectedValue(new ApiError('not-yet-visible',404));expect(await consultarIntentoTiendaDemo(actor,id)).toBeNull();expect(await consultarPedidoActualTiendaDemo(actor)).toBeNull();expect(mocked.post).not.toHaveBeenCalled();});
+it('404 de una ruta de pedido no inventa un pedido nuevo',async()=>{mocked.get.mockRejectedValue(new ApiError('not-found',404));await expect(consultarPedidoTiendaDemo(actor,id)).rejects.toMatchObject({status:404});expect(mocked.post).not.toHaveBeenCalled();});
+it('rechaza respuestas tardías si la sesión cambió mientras se consultaba',async()=>{mocked.get.mockImplementation(async()=>{localStorage.setItem('xpay_token','other-session');return {success:true,data:pedido};});await expect(consultarPedidoTiendaDemo(actor,id)).rejects.toThrow(/sesión/);});
+it.each([{maxPedidos:2},{pedidosCreados:1,puedeCrear:true},{monto:5001},{monto:0.001},{idEstablecimiento:0}])('capacidad malformada no habilita la compra: %o',c=>{expect(()=>validarConfigTiendaDemo({...config,...c})).toThrow();});
+it.each([{estado:'UNKNOWN'},{estado:'PAID',qrData:'must-not-display'},{estado:'PENDING',completado:true},{venceUtc:'2099-01-01T00:00:00'},{moneda:'USD'}])('pedido malformado no confirma ni muestra un QR: %o',p=>{expect(()=>validarPedidoTiendaDemo({...pedido,...p} as any)).toThrow();});
+it('PAID sin completar sigue siendo distinto de compra terminada',()=>{expect(validarPedidoTiendaDemo({...pedido,estado:'PAID',qrData:null,completado:false}).completado).toBe(false);expect(validarPedidoTiendaDemo({...pedido,estado:'PAID',qrData:null,completado:true}).completado).toBe(true);});

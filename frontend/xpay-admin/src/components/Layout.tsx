@@ -10,6 +10,7 @@ import { WalletPrimerIngreso } from './wallet/WalletPrimerIngreso.tsx';
 import { BrandMark } from './BrandMark.tsx';
 import { perfilSesionVisible } from '../auth/sessionDisplay.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
+import { useTiendaDemoDisponible } from '../hooks/useTiendaDemoDisponible.ts';
 import { usePasarelaCompleta } from '../hooks/usePasarelaCompleta.ts';
 import './profile/PreparacionWalletSection.css';
 
@@ -36,6 +37,7 @@ export function Layout() {
   // llamar /api/comercio/mi-scope sin el rol global COMERCIO.
   const { scope: comercioScope } = useComercioScope(view === 'comercio');
   const pasarelaCompleta = usePasarelaCompleta(view === 'comercio');
+  const tiendaDemoDisponible = useTiendaDemoDisponible(view === 'comercio' && comercioScope?.rolComercio === 'ADMIN_COMERCIO');
 
   function handleLogout() {
     logout();
@@ -180,6 +182,7 @@ export function Layout() {
           {view === 'comercio' && (
             <>
               <Link to="/mi-comercio">Mi Comercio</Link>
+              {tiendaDemoDisponible && <Link to="/comercio/tienda-demo">Tienda demo</Link>}
               {pasarelaCompleta && <>
                 <Link to="/comercio/cobrar">Cobrar con QR</Link>
                 <Link to="/comercio/cobros">Mis cobros</Link>
