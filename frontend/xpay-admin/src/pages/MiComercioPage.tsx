@@ -13,6 +13,7 @@ import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { generarComprobantePdfCierre } from '../utils/comprobanteCierrePdf.ts';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
+import { PasarelaResumen } from '../components/comercio/PasarelaResumen.tsx';
 
 // Fuente: GET /api/comercio/dashboard (ComercioViewController, rol COMERCIO).
 // /api/reportes/comercios/{id}/resumen quedó restringido a ADMIN_XPAY/SUPERUSUARIO
@@ -730,6 +731,7 @@ export function MiComercioPage() {
         <SoloQa>{' · '}<span className="badge badge-info">QA / Demo</span></SoloQa>
         {scope && <>{' · '}<span className="badge badge-ok">{scope.rolComercio}</span></>}
       </p>
+      <PasarelaResumen compacto />
 
       {loading ? (
         <div className="loading">Cargando información del comercio...</div>
@@ -802,7 +804,8 @@ export function MiComercioPage() {
               XPAY-446). qrList null = cargando, [] = sin QR, >1 = requiere
               selección explícita — ver comentarios de cada rama abajo. */}
           <div className="comercio-qr-section">
-            <h3 style={{ marginBottom: '0.5rem' }}>QR del comercio</h3>
+            <h3 style={{ marginBottom: '0.5rem' }}>QR para pagar con XPAY</h3>
+            <p className="tab-hint">Para clientes que pagan desde su Wallet XPAY.</p>
 
             {qrList === null && qrListErr === null && (
               <p className="tab-hint">Cargando QR del comercio...</p>
@@ -847,9 +850,9 @@ export function MiComercioPage() {
 
                 {qrSeleccionado && (
                   <p className="tab-hint">
-                    Genera el QR de cobro de este comercio para mostrarlo a los usuarios o imprimirlo.
+                    Muéstralo al cliente para pagar desde XPAY.
                     {qrSeleccionado.nombreTienda && <>{' '}Tienda: <strong>{qrSeleccionado.nombreTienda}</strong>.</>}
-                    {' '}Código: <code>{qrSeleccionado.codigoQr}</code>
+                    <SoloQa>{' '}Código: <code>{qrSeleccionado.codigoQr}</code></SoloQa>
                   </p>
                 )}
 
@@ -870,12 +873,12 @@ export function MiComercioPage() {
                   disabled={qrComBusy || !resumen || !qrSeleccionado}
                   style={{ marginTop: '0.5rem' }}
                 >
-                  {qrComBusy ? 'Generando...' : 'Generar QR comercio'}
+                  {qrComBusy ? 'Generando...' : 'Generar QR XPAY'}
                 </button>
 
                 {qrComSrc && qrSeleccionado && (
                   <div className="qr-display" style={{ marginTop: '1rem' }}>
-                    <img src={qrComSrc} alt="QR del comercio" className="qr-image" />
+                    <img src={qrComSrc} alt="QR para pagar con XPAY" className="qr-image" />
                     <p className="qr-caption">
                       {qrComValor
                         ? `QR con valor ${fmtMoney(Number(qrComValor))} (${monedaVisible()})`
@@ -886,7 +889,7 @@ export function MiComercioPage() {
                         ↓ Descargar QR PNG
                       </button>
                       <button className="btn-secondary" onClick={() => void handleCopiarQrComercio()}>
-                        {qrComCopied ? '✓ Copiado' : '⎘ Copiar JSON'}
+                        {qrComCopied ? '✓ Copiado' : '⎘ Copiar código XPAY'}
                       </button>
                     </div>
                   </div>

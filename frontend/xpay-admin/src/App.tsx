@@ -18,6 +18,11 @@ import { VentasQrListPage } from './pages/VentasQrListPage.tsx';
 import { LedgerTransaccionesListPage } from './pages/LedgerTransaccionesListPage.tsx';
 import { UserWalletPage } from './pages/UserWalletPage.tsx';
 import { MiComercioPage } from './pages/MiComercioPage.tsx';
+import { PilotoTiendaPage } from './pages/PilotoTiendaPage.tsx';
+import { CobrarPage } from './pages/comercio/CobrarPage.tsx';
+import { CobrosPage } from './pages/comercio/CobrosPage.tsx';
+import { IntegracionesPage } from './pages/comercio/IntegracionesPage.tsx';
+import { PasarelaCheckoutPage } from './pages/PasarelaCheckoutPage.tsx';
 import { MiCajaPage } from './pages/comercio/MiCajaPage.tsx';
 import { CajasListaPage } from './pages/comercio/CajasListaPage.tsx';
 import { CajaDetallePage } from './pages/comercio/CajaDetallePage.tsx';
@@ -74,6 +79,7 @@ export default function App() {
           <Route path="/reenviar-verificacion" element={<ReenviarVerificacionPage />} />
           <Route path="/registro" element={<RegistroPublicoPage />} />
           <Route path="/activar-acceso-negocio" element={<ActivarAccesoNegocioPage />} />
+          <Route path="/pagar/:token" element={<PasarelaCheckoutPage />} />
           <Route element={<PrivateRoute />}>
             {/* Fase USUARIOS-ADMIN-5: fuera de RequireClaveVigente a propósito
                 — es la única ruta accesible mientras requiereCambioClave=true. */}
@@ -132,6 +138,12 @@ export default function App() {
               {/* Comercio routes */}
               <Route element={<RequireView allowedViews={['comercio']} />}>
                 <Route path="mi-comercio" element={<MiComercioPage />} />
+                <Route path="piloto/tienda" element={<PilotoTiendaPage />} />
+                <Route path="comercio/cobrar" element={<CobrarPage />} />
+                <Route path="comercio/cobros" element={<CobrosPage />} />
+                <Route element={<RequireRolComercio allowedRoles={['ADMIN_COMERCIO']} />}>
+                  <Route path="comercio/integraciones" element={<IntegracionesPage />} />
+                </Route>
 
                 {/* Fase 70.4-E: Caja/Cuadre — acotado además por rol_comercio,
                     ya que RequireView solo distingue admin/comercio/empresa/wallet. */}

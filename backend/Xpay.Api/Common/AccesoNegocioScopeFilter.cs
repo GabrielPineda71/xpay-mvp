@@ -124,6 +124,14 @@ public sealed class AccesoNegocioScopeFilter(XpayDbContext db, ILogger<AccesoNeg
         { foreach (var action in actions) result.Add((typeof(T), action, verb), kind); }
         Add<BrebEnviosController>("COMERCIO", "GET", nameof(BrebEnviosController.IntentoComercio), nameof(BrebEnviosController.PreparacionComercio));
         Add<BrebEnviosController>("COMERCIO", "POST", nameof(BrebEnviosController.PrepararComercio), nameof(BrebEnviosController.ConfirmarComercio), nameof(BrebEnviosController.EstadoComercio));
+        Add<ComercioPasarelaController>("COMERCIO", "GET", nameof(ComercioPasarelaController.Capacidades),
+            nameof(ComercioPasarelaController.Listar), nameof(ComercioPasarelaController.Obtener), nameof(ComercioPasarelaController.Intento),
+            nameof(ComercioPasarelaController.Resumen), nameof(ComercioPasarelaController.Establecimientos), nameof(ComercioPasarelaController.Ingresos),
+            nameof(ComercioPasarelaController.QrsFijos), nameof(ComercioPasarelaController.IntentoQrFijo));
+        Add<ComercioPasarelaController>("COMERCIO", "POST", nameof(ComercioPasarelaController.Crear), nameof(ComercioPasarelaController.CrearQrFijo));
+        Add<PasarelaIntegracionController>("COMERCIO", "GET", nameof(PasarelaIntegracionController.Listar));
+        Add<PasarelaIntegracionController>("COMERCIO", "POST", nameof(PasarelaIntegracionController.Crear), nameof(PasarelaIntegracionController.Verificar));
+        Add<PasarelaIntegracionController>("COMERCIO", "DELETE", nameof(PasarelaIntegracionController.Revocar));
         Add<ComercioViewController>("COMERCIO", "GET", nameof(ComercioViewController.GetMiScope), nameof(ComercioViewController.GetDashboard),
             nameof(ComercioViewController.GetTotales), nameof(ComercioViewController.GetVentas), nameof(ComercioViewController.GetUltimoIdVentaQr), nameof(ComercioViewController.GetMiQr));
         Add<ComercioDisponibilidadController>("COMERCIO", "GET", nameof(ComercioDisponibilidadController.GetResumen),

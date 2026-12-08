@@ -73,7 +73,9 @@ public sealed class WalletRecargaBrebReconciliationRunner(XpayDbContext db,IConf
     }
     private async Task ReintentarPendientesAsync(WalletRecargaBrebReconciliationOptions options,CancellationToken ct)
     {
-        var pending=await db.WalletRecargasBrebInbox.AsNoTracking().Where(x=>x.Estado!="APLICADA"&&!x.Conflicto&&x.Motivo!="OTRO_PRODUCTO")
+        var pending=await db.WalletRecargasBrebInbox.AsNoTracking().Where(x=>x.Estado!="APLICADA"&&!x.Conflicto
+            &&(x.Motivo!="OTRO_PRODUCTO"||!db.PasarelaPagos.Any(p=>p.PassportPaymentId==x.PassportPaymentId)
+                &&(db.PasarelaCobros.Any(c=>c.ReferenciaQr==x.ReferenciaQr)||db.PasarelaQrsFijos.Any(f=>f.ReferenciaQr==x.ReferenciaQr))))
             .OrderBy(x=>x.FechaUltimoIntento).ThenBy(x=>x.IdInbox).Select(x=>x.PassportPaymentId).Take(options.MaxPayments).ToListAsync(ct);
         foreach(var id in pending)
         {

@@ -259,7 +259,10 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
         {
             await using (var db = Abrir()) { if (Usuario > 0) await db.PinesTransaccionales.Where(p => p.IdUsuario == Usuario).ExecuteDeleteAsync();
                 if (convenio > 0) {
+                    SyntheticInboundClaimCleanup.ExigirLocal(db);
                     var idsLote = await db.LibranzaLotesRecaudo.Where(l => l.IdConvenio == convenio).Select(l => l.IdLote).ToListAsync();
+                    var paymentIds=await db.LibranzaLotesRecaudo.Where(l=>l.IdConvenio==convenio&&l.PassportPaymentId!=null).Select(l=>l.PassportPaymentId!).ToArrayAsync();
+                    await SyntheticInboundClaimCleanup.EliminarAsync(db,paymentIds,lotes:idsLote);
                     await db.LibranzaLoteRecaudoDetalles.Where(d => idsLote.Contains(d.IdLote)).ExecuteDeleteAsync();
                     await db.LibranzaLotesRecaudo.Where(l => l.IdConvenio == convenio).ExecuteDeleteAsync(); }
                 if (Empleado > 0) { await db.LibranzaAnticipos.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync(); await db.LibranzaEmpleadoUsuarios.Where(a => a.IdEmpleado == Empleado).ExecuteDeleteAsync();

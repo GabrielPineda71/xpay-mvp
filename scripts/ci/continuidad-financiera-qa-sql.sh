@@ -42,10 +42,28 @@ IF DB_ID('XPAY_CONTINUIDAD_QA') IS NOT NULL
     THROW 59101, 'La base de continuidad ya existe; no se reutiliza.', 1;
 CREATE DATABASE XPAY_CONTINUIDAD_QA;"
 
+# The already deployed account/destination schemas must coexist with the new
+# merchant schemas; do not validate only a historical pre-066 database order.
+migration_files=()
 for migration in database/[0-9][0-9][0-9]_*.sql; do
+    case "${migration##*/}" in
+        063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql) ;;
+        *) migration_files+=("$migration") ;;
+    esac
+done
+migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql)
+for migration in "${migration_files[@]}"; do
     if [[ "${migration##*/}" == '008_seed_qa_dataset.sql' ]]; then
         echo 'Aplicando fixture CI sintetico en lugar del seed QA historico'
         "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i scripts/ci/ci_admin_xpay_fixture.sql
+    elif [[ "${migration##*/}" == '065_pasarela_piloto_privado.sql' ]]; then
+        # Explicit context, same sqlcmd connection. Only this synthetic CI loader opts in.
+        pilot_ci_script="$(mktemp)"
+        trap 'rm -f "$pilot_ci_script"' EXIT
+        printf "EXEC sys.sp_set_session_context @key=N'XPAY_PRIVATE_PILOT_DDL', @value=N'XPAY_CONTINUIDAD_QA';\n:r %s\n" "$migration" > "$pilot_ci_script"
+        "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i "$pilot_ci_script"
+        rm -f "$pilot_ci_script"
+        trap - EXIT
     else
         echo "Aplicando ${migration##*/} en contenedor QA"
         "$sqlcmd_bin" -S "$qa_host" -U sa -d "$qa_database" -b -C -i "$migration"

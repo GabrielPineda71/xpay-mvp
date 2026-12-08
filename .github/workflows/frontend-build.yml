@@ -28,6 +28,9 @@ jobs:
         working-directory: frontend/xpay-admin
         run: npm test
 
+      - name: Test platform-independent checkout SDK
+        run: node --test integrations/javascript/test/*.test.js
+
       - name: Build
         working-directory: frontend/xpay-admin
         run: npm run build
