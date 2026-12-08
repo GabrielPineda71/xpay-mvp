@@ -1,0 +1,11 @@
+import {beforeEach,it,expect,vi} from 'vitest';
+import {renderHook,waitFor,act} from '@testing-library/react';
+import {useTiendaDemoDisponible} from './useTiendaDemoDisponible.ts';
+const m=vi.hoisted(()=>({consulta:vi.fn(),user:{idUsuario:301,token:'synthetic-one',roles:['COMERCIO']}}));
+vi.mock('../auth/AuthContext.tsx',()=>({useAuth:()=>({user:m.user})}));
+vi.mock('../api/tiendaDemo.ts',()=>({consultarConfigTiendaDemo:m.consulta}));
+beforeEach(()=>{m.user={idUsuario:301,token:'synthetic-one',roles:['COMERCIO']};m.consulta.mockReset().mockResolvedValue({disponible:true});});
+it('un servidor autorizado habilita el enlace sólo para la identidad actual',async()=>{const h=renderHook(()=>useTiendaDemoDisponible());expect(h.result.current).toBe(false);await waitFor(()=>expect(h.result.current).toBe(true));expect(m.consulta).toHaveBeenCalledExactlyOnceWith(m.user);});
+it('404 o fallo de disponibilidad permanece cerrado',async()=>{m.consulta.mockRejectedValue(new Error('not available'));const h=renderHook(()=>useTiendaDemoDisponible());await waitFor(()=>expect(m.consulta).toHaveBeenCalledTimes(1));expect(h.result.current).toBe(false);});
+it('rol contable o guard deshabilitado nunca consulta ni ofrece la tienda',()=>{m.user.roles.push('CONSULTA_CONTABLE_XPAY');const h=renderHook(()=>useTiendaDemoDisponible());expect(h.result.current).toBe(false);expect(m.consulta).not.toHaveBeenCalled();m.user.roles=['COMERCIO'];const other=renderHook(()=>useTiendaDemoDisponible(false));expect(other.result.current).toBe(false);expect(m.consulta).not.toHaveBeenCalled();});
+it('una respuesta tardía del operador anterior no habilita la tienda de otra sesión',async()=>{let resolve!:(v:any)=>void;m.consulta.mockReturnValueOnce(new Promise(r=>{resolve=r;})).mockRejectedValue(new Error('other actor denied'));const h=renderHook(()=>useTiendaDemoDisponible());m.user={...m.user,idUsuario:302,token:'synthetic-two'};h.rerender();await act(async()=>resolve({disponible:true}));expect(h.result.current).toBe(false);});

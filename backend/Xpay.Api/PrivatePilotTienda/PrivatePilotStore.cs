@@ -45,7 +45,7 @@ public sealed class PrivatePilotStore(PrivatePilotDbContext db,PrivatePilotPolic
         }
         if(nuevo)
         {
-            try{var snapshot=await client.CrearAsync(p,Url(p),ct);if(snapshot is not null)await GuardarSnapshotAsync(p.Id,snapshot,ct);}
+            try{var snapshot=await client.CrearAsync(p,config.InlineDemo?null:Url(p),ct);if(snapshot is not null)await GuardarSnapshotAsync(p.Id,snapshot,ct);}
             catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
             catch(Exception){/* Durable GET-only recovery retains the sole outgoing POST intent. */}
         }
@@ -66,17 +66,19 @@ public sealed class PrivatePilotStore(PrivatePilotDbContext db,PrivatePilotPolic
     {
         var c=policy.Require();RequireActor(actor,c);var p=await Own(c).OrderByDescending(x=>x.CreadoUtc).FirstOrDefaultAsync(ct);return p is null?null:View(p);
     }
+    public async Task<int> CantidadPedidosAsync(PrivatePilotActor actor,CancellationToken ct)
+    {var c=policy.Require();RequireActor(actor,c);return await db.Pedidos.CountAsync(p=>p.Integracion==c.Integration,ct);}
     private IQueryable<PilotOrder> Own(PrivatePilotConfig c)=>db.Pedidos.AsNoTracking().Where(x=>
         x.Integracion==c.Integration&&x.Comercio==c.Merchant&&x.IdUsuario==c.Operator);
     private Task<PilotOrder> PedidoPropio(Guid id,PrivatePilotConfig c,CancellationToken ct)=>Own(c).SingleAsync(x=>x.Id==id,ct);
-    private static string Url(PilotOrder p)=>PrivatePilotPolicy.Store+"/pedido/"+p.Id.ToString("D");
+    private string Url(PilotOrder p)=>PrivatePilotPolicy.StoreFor(policy.Require())+"/pedido/"+p.Id.ToString("D");
     private PrivatePilotOrderView View(PilotOrder p)=>new(p.Id,PrivatePilotPolicy.Product,p.Monto,"COP",p.Referencia,p.ComercioNombre,p.Estado,
         p.Estado=="PENDING"&&p.QrProtegido is not null?Protector.Unprotect(p.QrProtegido):null,p.VenceUtc,p.CompletadoUtc.HasValue);
 
     internal static void ValidarSnapshot(PilotOrder p,PrivatePilotSnapshot s,PrivatePilotConfig c)
     {
         if(p.IdUsuario!=c.Operator || p.Integracion!=c.Integration || p.Comercio!=c.Merchant
-            || s.IdIntegracion!=p.Integracion || s.IdComercio!=p.Comercio || s.TiendaOrigen!=PrivatePilotPolicy.Store
+            || s.IdIntegracion!=p.Integracion || s.IdComercio!=p.Comercio || s.TiendaOrigen!=PrivatePilotPolicy.StoreFor(c)
             || s.Cobro is null || s.Cobro.IdPublico==Guid.Empty || s.Cobro.ReferenciaPedido!=p.Referencia
             || s.Cobro.Monto!=p.Monto || s.Cobro.Moneda!="COP" || p.Monto<=0 || p.Monto>5000
             || p.IdCobro.HasValue && p.IdCobro!=s.Cobro.IdPublico || !PrivatePilotPolicy.CheckoutValid(s.Cobro.CheckoutUrl))
@@ -118,7 +120,7 @@ public sealed class PrivatePilotStore(PrivatePilotDbContext db,PrivatePilotPolic
         }
         var d=e.Data;
         if(e.Type!="payment.paid" || d is null || d.Estado!="PAID" || d.IdIntegracion!=c.Integration
-            || d.IdComercio!=c.Merchant || d.TiendaOrigen!=PrivatePilotPolicy.Store || d.Moneda!="COP"
+            || d.IdComercio!=c.Merchant || d.TiendaOrigen!=PrivatePilotPolicy.StoreFor(c) || d.Moneda!="COP"
             || d.Monto<=0 || d.Monto>5000 || d.IdCobro==Guid.Empty || d.IdPago==Guid.Empty)throw new UnauthorizedAccessException();
         var order=await db.Pedidos.AsNoTracking().SingleOrDefaultAsync(x=>x.IdUsuario==c.Operator && x.Referencia==d.ReferenciaPedido
             && x.Integracion==c.Integration && x.Comercio==c.Merchant,ct)??throw new InvalidOperationException("Pedido pendiente de confirmar.");

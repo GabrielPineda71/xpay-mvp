@@ -35,7 +35,7 @@ public sealed class PrivatePilotAccessController(PrivatePilotPolicy policy,IPriv
     [HttpGet]
     public async Task<IActionResult> Capability(CancellationToken ct)
     {
-        try{await access.RequireAsync(User,false,ct);return Ok(new{success=true,data=new{disponible=true,url=PrivatePilotPolicy.Store}});}
+        try{if(policy.Require().InlineDemo)return NotFound();await access.RequireAsync(User,false,ct);return Ok(new{success=true,data=new{disponible=true,url=PrivatePilotPolicy.Store}});}
         catch(PrivatePilotUnavailableException){return NotFound();}
         catch(UnauthorizedAccessException){return Forbid();}
     }
@@ -46,7 +46,8 @@ public sealed class PrivatePilotAccessController(PrivatePilotPolicy policy,IPriv
         if(Request.Headers.Origin.Count!=1||Request.Headers.Origin[0]!=PrivatePilotPolicy.Frontend)return Forbid();
         try
         {
-            var actor=await access.RequireAsync(User,false,ct);var config=policy.Require();var now=DateTimeOffset.UtcNow;
+            var config=policy.Require();if(config.InlineDemo)return NotFound();
+            var actor=await access.RequireAsync(User,false,ct);var now=DateTimeOffset.UtcNow;
             await HttpContext.SignInAsync(PrivatePilotPolicy.Scheme,PrivatePilotAccess.CookiePrincipal(actor,config),
                 new AuthenticationProperties{IssuedUtc=now,ExpiresUtc=now.AddMinutes(15),IsPersistent=false,AllowRefresh=false});
             return Ok(new{success=true,data=new{disponible=true,url=PrivatePilotPolicy.Store}});

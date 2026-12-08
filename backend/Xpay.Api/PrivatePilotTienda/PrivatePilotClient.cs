@@ -8,7 +8,7 @@ namespace Xpay.Api.PrivatePilotTienda;
 public sealed record PrivatePilotSnapshot(Guid IdIntegracion,long IdComercio,string TiendaOrigen,CobroPasarelaResponse Cobro);
 public interface IPrivatePilotClient
 {
-    Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder pedido,string retorno,CancellationToken ct);
+    Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder pedido,string? retorno,CancellationToken ct);
     Task<PrivatePilotSnapshot?> RecuperarAsync(Guid intento,CancellationToken ct);
     Task<PrivatePilotSnapshot?> ObtenerAsync(Guid cobro,CancellationToken ct);
 }
@@ -16,7 +16,7 @@ public interface IPrivatePilotClient
 // This merchant is a genuine HTTPS REST consumer; no reference to core services.
 public sealed class PrivatePilotClient(HttpClient http,PrivatePilotPolicy policy) : IPrivatePilotClient
 {
-    public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string retorno,CancellationToken ct) =>
+    public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string? retorno,CancellationToken ct) =>
         Enviar(HttpMethod.Post,"cobros",new {monto=p.Monto,moneda="COP",referenciaPedido=p.Referencia,
             descripcion=PrivatePilotPolicy.Product,retornoUrl=retorno},p.Intento,ct);
     public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid intento,CancellationToken ct) =>
@@ -27,7 +27,7 @@ public sealed class PrivatePilotClient(HttpClient http,PrivatePilotPolicy policy
     {
         var config=policy.Require();
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(TimeSpan.FromSeconds(15));
-        using var request=new HttpRequestMessage(method,PrivatePilotPolicy.Api+ruta);
+        using var request=new HttpRequestMessage(method,PrivatePilotPolicy.ApiFor(config)+ruta);
         request.Headers.Add("X-XPAY-Api-Key",config.ApiKey);request.Headers.Add("Accept","application/json");
         if(intento.HasValue)request.Headers.Add("Idempotency-Key",intento.Value.ToString("D"));
         if(body is not null)request.Content=JsonContent.Create(body);
@@ -42,7 +42,7 @@ public sealed class PrivatePilotClient(HttpClient http,PrivatePilotPolicy policy
         var result=JsonSerializer.Deserialize<Envelope>(memory.ToArray(),new JsonSerializerOptions(JsonSerializerDefaults.Web){MaxDepth=16});
         var snapshot=result?.Data;
         if(result?.Success!=true || snapshot is null || snapshot.IdIntegracion!=config.Integration || snapshot.IdComercio!=config.Merchant
-            || snapshot.TiendaOrigen!=PrivatePilotPolicy.Store || snapshot.Cobro is null || snapshot.Cobro.IdPublico==Guid.Empty)
+            || snapshot.TiendaOrigen!=PrivatePilotPolicy.StoreFor(config) || snapshot.Cobro is null || snapshot.Cobro.IdPublico==Guid.Empty)
             throw new InvalidOperationException("El cobro no corresponde a esta tienda de prueba.");
         if(snapshot.Cobro.Moneda!="COP" || snapshot.Cobro.Monto<=0 || snapshot.Cobro.Monto>5000
             || !PrivatePilotPolicy.CheckoutValid(snapshot.Cobro.CheckoutUrl))

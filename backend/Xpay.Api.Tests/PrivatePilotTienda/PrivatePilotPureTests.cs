@@ -108,5 +108,5 @@ public sealed class PrivatePilotPureTests
     private sealed class Handler(Func<HttpRequestMessage,CancellationToken,Task<HttpResponseMessage>> send):HttpMessageHandler
     {protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r,CancellationToken ct)=>send(r,ct);}
     internal sealed class NeverClient:IPrivatePilotClient
-    {public int Calls;public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string url,CancellationToken ct){Calls++;throw new Exception();}public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid key,CancellationToken ct){Calls++;throw new Exception();}public Task<PrivatePilotSnapshot?> ObtenerAsync(Guid id,CancellationToken ct){Calls++;throw new Exception();}}
+    {public int Calls;public Task<PrivatePilotSnapshot?> CrearAsync(PilotOrder p,string? url,CancellationToken ct){Calls++;throw new Exception();}public Task<PrivatePilotSnapshot?> RecuperarAsync(Guid key,CancellationToken ct){Calls++;throw new Exception();}public Task<PrivatePilotSnapshot?> ObtenerAsync(Guid id,CancellationToken ct){Calls++;throw new Exception();}}
 }

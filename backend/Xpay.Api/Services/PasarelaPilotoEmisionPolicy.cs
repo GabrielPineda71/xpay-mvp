@@ -1,6 +1,7 @@
 using System.Globalization;
 using Xpay.Api.DTOs;
 using Xpay.Api.Models;
+using Xpay.Api.PrivatePilotTienda;
 
 namespace Xpay.Api.Services;
 
@@ -28,11 +29,36 @@ public static class PasarelaPilotoEmisionPolicy
             || scope.IdUsuario != uid || scope.IdComercioExistente != merchant || scope.RolComercio != "ADMIN_COMERCIO")
             throw new UnauthorizedAccessException("La emisión está restringida al operador autorizado.");
     }
+    // Presence of the inline marker keeps the selected integration fenced even
+    // after creation is paused. Disabling its UI cannot reopen direct API issuance.
+    public static bool EsIntegracionInlineAdministrada(IConfiguration config,Guid? integration)
+    {
+        var raw=config[Prefix+"INLINE_ENABLED"];
+        if(string.IsNullOrEmpty(raw)||!integration.HasValue)return false;
+        if(raw is not ("true" or "false"))throw new PasarelaNoDisponibleException();
+        if(!Guid.TryParseExact(config[Prefix+"INTEGRATION_ID"],"D",out var expected)||expected==Guid.Empty)
+            throw new PasarelaNoDisponibleException();
+        return integration==expected;
+    }
+    public static string OriginInline(IConfiguration config)
+    {
+        var origin=config[Prefix+"API_ORIGIN"]??PrivatePilotPolicy.Origin;
+        return origin is PrivatePilotPolicy.Origin or PrivatePilotPolicy.NativeOrigin
+            ?origin:throw new PasarelaNoDisponibleException();
+    }
     public static int ExigirSolicitud(IConfiguration config, ComercioScope scope,
         CrearCobroPasarelaRequest request, PasarelaIntegracion? integration, DateTimeOffset now)
     {
-        if (!EsPrivado(config)) return 0;
-        ExigirActor(config, scope);
+        var privateOnly=EsPrivado(config);
+        var inline=EsIntegracionInlineAdministrada(config,integration?.IdPublico);
+        if(!privateOnly&&!inline)return 0;
+        if(inline&&(privateOnly||config[Prefix+"INLINE_ENABLED"]!="true"))throw new PasarelaNoDisponibleException();
+        if(config["ASPNETCORE_ENVIRONMENT"]!="Production"
+            ||config["DOTNET_ENVIRONMENT"] is string env&&env!="Production")throw new PasarelaNoDisponibleException();
+        if(!long.TryParse(config[Prefix+"OPERATOR_ID"],NumberStyles.None,CultureInfo.InvariantCulture,out var uid)
+            ||!long.TryParse(config[Prefix+"MERCHANT_ID"],NumberStyles.None,CultureInfo.InvariantCulture,out var merchant)
+            ||scope.IdUsuario!=uid||scope.IdComercioExistente!=merchant||scope.RolComercio!="ADMIN_COMERCIO")
+            throw new UnauthorizedAccessException("El operador no pertenece a la demostración autorizada.");
         if (config[Prefix + "ENABLED"] != "true" || config[Prefix + "CREATION_ENABLED"] != "true"
             || !Guid.TryParseExact(config[Prefix + "RUN_ID"], "D", out var run) || run == Guid.Empty
             || !Guid.TryParseExact(config[Prefix + "INTEGRATION_ID"], "D", out var integrationId) || integrationId == Guid.Empty
@@ -45,9 +71,18 @@ public static class PasarelaPilotoEmisionPolicy
             || !DateTimeOffset.TryParse(deadline, CultureInfo.InvariantCulture, DateTimeStyles.None, out var until) || until <= now)
             throw new PasarelaNoDisponibleException();
         if (integration is null || integration.IdPublico != integrationId || integration.IdComercio != scope.IdComercioExistente
-            || integration.IdActorUsuario != scope.IdUsuario || integration.Estado != "ACTIVE" || integration.TiendaOrigen != Store
+            || integration.IdActorUsuario != scope.IdUsuario || integration.Estado != "ACTIVE"
+            || integration.TiendaOrigen != (inline?OriginInline(config)+"/piloto-tienda":Store)
             || integration.CallbackPath != "/piloto-tienda/api/xpay/eventos" || request.Moneda != "COP" || request.Monto != amount)
             throw new UnauthorizedAccessException("El cobro no pertenece a la prueba autorizada.");
+        if(inline)
+        {
+            if(amount!=5000||maximum!=1||request.RetornoUrl is not null
+                ||!request.ReferenciaPedido.StartsWith("PILOT-",StringComparison.Ordinal)
+                ||!Guid.TryParseExact(request.ReferenciaPedido[6..],"N",out var orderId)||orderId==Guid.Empty)
+                throw new UnauthorizedAccessException("El cobro no corresponde al pedido de demostración.");
+            return maximum;
+        }
         if (!Uri.TryCreate(request.RetornoUrl, UriKind.Absolute, out var url) || url.Scheme != "https" || url.IdnHost != "api.xpaycol.com"
             || url.Port != 443 || url.UserInfo != "" || url.Query != "" || url.Fragment != ""
             || !url.AbsolutePath.StartsWith("/piloto-tienda/pedido/", StringComparison.Ordinal)

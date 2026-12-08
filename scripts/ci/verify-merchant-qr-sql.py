@@ -27,6 +27,10 @@ REQUIRED = {
     "PasarelaPosSqlTests": 4,
     "PasarelaAccesoNegocioSqlTests": 5,
     "PasarelaActualizacionSqlTests": 9,
+    "PasarelaNotificacionDeliverySqlTests": 4,
+    "PrivatePilotTienda.PrivatePilotSqlTests": 11,
+    "PrivatePilotTienda.PrivatePilotAccessSqlTests": 1,
+    "PrivatePilotTienda.PrivatePilotInlineSqlTests": 8,
 }
 
 
@@ -38,7 +42,7 @@ def validate(root):
     names = set()
     definitions = {d.get("id"): d for d in root.findall("t:TestDefinitions/t:UnitTest", NS)}
     for short_name, count in REQUIRED.items():
-        prefix = "Xpay.Api.Tests.Services." + short_name + "."
+        prefix = "Xpay.Api.Tests." + (short_name if "." in short_name else "Services." + short_name) + "."
         focused = [r for r in rows if r.get("testName", "").startswith(prefix)]
         if len(focused) != count:
             raise ValueError(f"Required SQL family {short_name}: expected {count}, observed {len(focused)}.")

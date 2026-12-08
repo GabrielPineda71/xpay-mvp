@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Xpay.Api.Controllers;
 using Xpay.Api.Data;
 using Xpay.Api.Services;
+using Xpay.Api.PrivatePilotTienda;
 
 namespace Xpay.Api.Common;
 
@@ -122,6 +123,9 @@ public sealed class AccesoNegocioScopeFilter(XpayDbContext db, ILogger<AccesoNeg
         var result = new Dictionary<(Type, string, string), string>();
         void Add<T>(string kind, string verb, params string[] actions)
         { foreach (var action in actions) result.Add((typeof(T), action, verb), kind); }
+        Add<PrivatePilotBearerController>("COMERCIO", "GET", nameof(PrivatePilotBearerController.Configuracion),
+            nameof(PrivatePilotBearerController.Actual), nameof(PrivatePilotBearerController.Intento), nameof(PrivatePilotBearerController.Pedido));
+        Add<PrivatePilotBearerController>("COMERCIO", "POST", nameof(PrivatePilotBearerController.Crear));
         Add<BrebEnviosController>("COMERCIO", "GET", nameof(BrebEnviosController.IntentoComercio), nameof(BrebEnviosController.PreparacionComercio));
         Add<BrebEnviosController>("COMERCIO", "POST", nameof(BrebEnviosController.PrepararComercio), nameof(BrebEnviosController.ConfirmarComercio), nameof(BrebEnviosController.EstadoComercio));
         Add<ComercioPasarelaController>("COMERCIO", "GET", nameof(ComercioPasarelaController.Capacidades),
