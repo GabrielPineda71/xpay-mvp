@@ -321,7 +321,7 @@ public sealed class LibranzaRecaudoWebhookReferenciaTests
 
     private static string NuevoPayment(Sembrados creados)
     {
-        var pid = "qrref-" + Guid.NewGuid().ToString("N")[..20];
+        var pid = Guid.NewGuid().ToString("D");
         creados.Payments.Add(pid);
         return pid;
     }
@@ -566,6 +566,7 @@ public sealed class LibranzaRecaudoWebhookReferenciaTests
         try
         {
             await using var ctx = NuevoContexto(cs);
+            SyntheticInboundClaimCleanup.ExigirLocal(ctx);
             var convenios = creados.Convenios;
             var pagos     = creados.Payments;
 
@@ -574,6 +575,7 @@ public sealed class LibranzaRecaudoWebhookReferenciaTests
                 .Select(l => new { l.IdLote, l.IdTransaccionLedgerAplicacion })
                 .ToListAsync();
             var idsLote = lotes.Select(l => l.IdLote).ToList();
+            await SyntheticInboundClaimCleanup.EliminarAsync(ctx,pagos,lotes:idsLote);
             var idsTx   = lotes.Where(l => l.IdTransaccionLedgerAplicacion != null)
                 .Select(l => l.IdTransaccionLedgerAplicacion!.Value).Distinct().ToList();
 
@@ -594,6 +596,7 @@ public sealed class LibranzaRecaudoWebhookReferenciaTests
             await ctx.Usuarios.Where(u => creados.Usuarios.Contains(u.IdUsuario)).ExecuteDeleteAsync();
             await ctx.Personas.Where(p => creados.Personas.Contains(p.IdPersona)).ExecuteDeleteAsync();
         }
+        catch (Xunit.Sdk.XunitException) { throw; }
         catch { /* limpieza best-effort, como en el resto de pruebas SQL */ }
     }
 }

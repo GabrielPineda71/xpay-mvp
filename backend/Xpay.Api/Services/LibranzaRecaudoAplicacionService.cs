@@ -60,6 +60,7 @@ public class LibranzaRecaudoAplicacionService
     private readonly IConfiguration                            _config;
     private readonly ILogger<LibranzaRecaudoAplicacionService> _logger;
     private readonly ControlOperacionesFinancieras             _control;
+    private readonly PassportInboundOwnershipService           _ownership;
 
     public LibranzaRecaudoAplicacionService(
         XpayDbContext db, IConfiguration config, ILogger<LibranzaRecaudoAplicacionService> logger,
@@ -69,6 +70,7 @@ public class LibranzaRecaudoAplicacionService
         _config  = config;
         _logger  = logger;
         _control = control;
+        _ownership = new PassportInboundOwnershipService(db);
     }
 
     // Punto de entrada desde PassportWebhookService, DESPUÉS de registrar el
@@ -148,6 +150,7 @@ public class LibranzaRecaudoAplicacionService
         try
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            await _ownership.LockAsync(idCanonico,ct);
             var lote = await BloquearLoteAsync(idLote, ct);
 
             // El webhook o una segunda conciliación pueden haber aplicado el pago
@@ -260,6 +263,7 @@ public class LibranzaRecaudoAplicacionService
         if (idLote is null) return new ResultadoRecaudo(ResSinLote, null);
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _ownership.LockAsync(paymentId,ct);
         var lote = await BloquearLoteAsync(idLote.Value, ct);
         var resultado = ResSinCambio;
         if (lote.Estado == LibranzaLoteEstados.PendientePago && lote.PassportPaymentId is null)
@@ -299,6 +303,7 @@ public class LibranzaRecaudoAplicacionService
         }
 
         await using var tx = await _db.Database.BeginTransactionAsync(ct);
+        await _ownership.LockAsync(paymentId,ct);
         var lote = await BloquearLoteAsync(idLote.Value, ct);
         string resultado;
         if (lote.Estado == LibranzaLoteEstados.Aplicado)
@@ -336,6 +341,7 @@ public class LibranzaRecaudoAplicacionService
         try
         {
             await using var tx = await _db.Database.BeginTransactionAsync(ct);
+            await _ownership.LockAsync(paymentId,ct);
             var lote = await BloquearLoteAsync(idLote.Value, ct);
 
             switch (lote.Estado)
@@ -381,6 +387,7 @@ public class LibranzaRecaudoAplicacionService
             // La transacción de aplicación ya se revirtió por completo (dispose).
             // Se deja constancia en una transacción propia, sin movimiento financiero.
             await using var tx2 = await _db.Database.BeginTransactionAsync(ct);
+            await _ownership.LockAsync(paymentId,ct);
             var lote = await BloquearLoteAsync(idLote.Value, ct);
             if (lote.Estado is LibranzaLoteEstados.PendientePago or LibranzaLoteEstados.PagoEnProceso)
                 return await MarcarRevisionAsync(tx2, lote, ex.Message, ct);
@@ -421,6 +428,8 @@ public class LibranzaRecaudoAplicacionService
         LibranzaLoteRecaudo lote, string paymentId, DatosPago datos, long? idEventoSettled, CancellationToken ct,
         long? idUsuario = null)
     {
+        if(!await _ownership.TryClaimAsync(paymentId,PassportInboundOwnershipService.Libranza,lote.IdLote,ct))
+            throw new LoteInconsistenteException("PAGO_ASIGNADO_OTRO_PRODUCTO");
         var detalles = await _db.LibranzaLoteRecaudoDetalles
             .Where(d => d.IdLote == lote.IdLote && d.Estado == LibranzaLoteEstados.DetalleVigente)
             .OrderBy(d => d.IdAnticipo)

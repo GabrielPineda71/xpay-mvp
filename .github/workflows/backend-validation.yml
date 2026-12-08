@@ -68,7 +68,17 @@ jobs:
           set -euo pipefail
           sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -b -C \
             -Q "IF DB_ID('$DB_NAME') IS NULL CREATE DATABASE [$DB_NAME]; PRINT 'DB $DB_NAME lista.'"
+          # Exercise the real upgrade order: the deployed account/recipient
+          # schemas 066/067 exist before the additive merchant QR schemas.
+          migration_files=()
           for migration in database/*.sql; do
+            case "${migration##*/}" in
+              063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql) ;;
+              *) migration_files+=("$migration") ;;
+            esac
+          done
+          migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql)
+          for migration in "${migration_files[@]}"; do
             base="$(basename "$migration")"
             if [ "$base" = "008_seed_qa_dataset.sql" ]; then
               # 008 es seed exclusivo de QA/dev — CI usa en su lugar el
@@ -76,6 +86,12 @@ jobs:
               echo "--- Ejecutando fixture CI en lugar de 008_seed_qa_dataset.sql ---"
               sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
                 -i scripts/ci/ci_admin_xpay_fixture.sql
+            elif [ "$base" = "065_pasarela_piloto_privado.sql" ]; then
+              # Explicit opt-in confined to this fresh synthetic SQL container/connection.
+              pilot_ci_script="$(mktemp)"
+              printf "EXEC sys.sp_set_session_context @key=N'XPAY_PRIVATE_PILOT_DDL', @value=N'XPAY_MVP';\n:r %s\n" "$migration" > "$pilot_ci_script"
+              sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C -i "$pilot_ci_script"
+              rm -f "$pilot_ci_script"
             else
               echo "--- Ejecutando $base ---"
               sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
@@ -170,6 +186,11 @@ jobs:
           # migrada arriba. Sin esta variable esos dos tests hacen early-return
           # (PASS) en local; con ella corren de verdad. Mismo valor exacto que
           # el step "Iniciar backend en background".
+          ConnectionStrings__XpayConnection: "Server=localhost,1433;Database=XPAY_MVP;User Id=sa;Password=XpayCI@2024!;TrustServerCertificate=True;"
+
+      - name: Verify SQL families executed without silent skips
+        run: python3 scripts/ci/verify-merchant-qr-sql.py artifacts/test-results/backend-validation.trx
+        env:
           ConnectionStrings__XpayConnection: "Server=localhost,1433;Database=XPAY_MVP;User Id=sa;Password=XpayCI@2024!;TrustServerCertificate=True;"
 
       - name: Preserve exact test source

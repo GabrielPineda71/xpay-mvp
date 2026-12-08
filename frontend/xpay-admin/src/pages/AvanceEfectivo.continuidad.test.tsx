@@ -163,11 +163,11 @@ describe('Continuidad ampliada QA sin proveedores', () => {
     expect(operaciones).toHaveLength(0);
   });
   it('efectivo: recupera recibo tras corte y recarga sin reconstruir observaciones; permite nueva recarga legítima', async () => {
-    const vista = render(<MiComercioPage />); await seleccionarCliente(); await confirmarEfectivo();
+    const vista = render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente(); await confirmarEfectivo();
     expect(operaciones).toHaveLength(1); expect(efectos).toBe(1); const key = operaciones[0].key;
     expect(screen.getByLabelText(/PIN transaccional/)).toHaveValue('');
     expect(localStorage.getItem(journals()[0])).not.toMatch(/258014|token-sintetico|NOTA SINTETICA/);
-    vista.unmount(); render(<MiComercioPage />);
+    vista.unmount(); render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Consultar recarga pendiente' }));
     expect(await screen.findByText('Recarga confirmada #1')).toBeInTheDocument();
     expect(operaciones).toHaveLength(1); expect(efectos).toBe(1); expect(journals()).toHaveLength(0);
@@ -176,14 +176,14 @@ describe('Continuidad ampliada QA sin proveedores', () => {
     expect(operaciones).toHaveLength(2); expect(operaciones[1].key).not.toBe(key); expect(efectos).toBe(2);
   });
   it('efectivo: GET404 y cambio de monto conservan identidad; repetir los mismos datos no acredita dos veces', async () => {
-    render(<MiComercioPage />); await seleccionarCliente(); await confirmarEfectivo(); const key = operaciones[0].key;
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente(); await confirmarEfectivo(); const key = operaciones[0].key;
     consulta404 = true; fireEvent.click(screen.getByRole('button', { name: 'Consultar recarga pendiente' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Aún no hay un resultado confirmado');
     await confirmarEfectivo(6000); expect(operaciones).toHaveLength(1);
     await confirmarEfectivo(); expect(operaciones).toHaveLength(2); expect(operaciones[1].key).toBe(key); expect(efectos).toBe(1);
   });
   it('efectivo: cambiar de sesión antes del clic bloquea el cajero anterior', async () => {
-    render(<MiComercioPage />); await seleccionarCliente();
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente();
     localStorage.setItem('xpay_token', 'token-otro-actor'); await confirmarEfectivo();
     expect(operaciones).toHaveLength(0); expect(efectos).toBe(0);
     expect(await screen.findByText(/Tu sesión cambió/)).toBeInTheDocument();
@@ -191,7 +191,7 @@ describe('Continuidad ampliada QA sin proveedores', () => {
   it.each(['avance', 'efectivo'] as const)('%s: PIN incorrecto en un reintento no borra un resultado original incierto', async tipo => {
     const ruta = tipo === 'avance' ? AVANCE : EFECTIVO;
     if (tipo === 'avance') { mostrarAvance(); await simularAvance(); await confirmarAvance(); }
-    else { render(<MiComercioPage />); await seleccionarCliente(); await confirmarEfectivo(); }
+    else { render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente(); await confirmarEfectivo(); }
     const key = operaciones[0].key;
     fetchSimulado.mockImplementation((input: RequestInfo | URL, init?: RequestInit) =>
       String(input).endsWith(ruta) && init?.method === 'POST'
@@ -207,7 +207,7 @@ describe('Continuidad ampliada QA sin proveedores', () => {
     expect(fetchSimulado.mock.calls.filter(([u, init]) => String(u).endsWith(ruta) && init?.method === 'POST')).toHaveLength(2);
   });
   it('efectivo: sin persistencia no se registra una recarga', async () => {
-    render(<MiComercioPage />); await seleccionarCliente();
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente();
     const guardar = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Sin espacio sintético', 'QuotaExceededError'); });
     try { await confirmarEfectivo(); expect(await screen.findByText('Sin espacio sintético')).toBeInTheDocument();
       expect(operaciones).toHaveLength(0); expect(efectos).toBe(0); }

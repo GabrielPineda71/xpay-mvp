@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router-dom';
 // XPAY-447 — fix del bug confirmado en XPAY-446: la sección "QR del
 // comercio" de MiComercioPage.tsx mostraba siempre un código QR hardcodeado
 // ("QR-DEMO-XPAY-QA-001"), sin relación con el comercio realmente
@@ -78,7 +79,7 @@ async function waitForLoaded() {
 }
 
 function qrSection() {
-  return screen.getByText('QR del comercio').closest('div') as HTMLElement;
+  return screen.getByText('QR para pagar con XPAY').closest('div') as HTMLElement;
 }
 
 beforeEach(() => {
@@ -98,14 +99,14 @@ describe('MiComercioPage — avisos de ambiente', () => {
     qrFixtures = [qr({ idQr: 3, codigoQr: 'QR-UAT-XPAY-001', idTienda: 3, nombreTienda: 'Tienda 1' })];
 
     vi.stubEnv('VITE_XPAY_ENV', 'QA');
-    const qa = render(<MiComercioPage />);
+    const qa = render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     expect(screen.getByText('QA / Demo')).toBeInTheDocument();
     expect(screen.getByText(/Ambiente QA\/Demo/)).toBeInTheDocument();
     qa.unmount();
 
     vi.stubEnv('VITE_XPAY_ENV', 'PROD');
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     expect(document.body.textContent).not.toMatch(/QA\/Demo|QA \/ Demo|ficticio/i);
   });
@@ -115,7 +116,7 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
   // F1 — un solo QR: muestra CodigoQr real y NombreTienda.
   it('F1: con exactamente un QR activo, muestra su CodigoQr real y su tienda', async () => {
     qrFixtures = [qr({ idQr: 3, codigoQr: 'QR-UAT-XPAY-001', idTienda: 3, nombreTienda: 'QA UAT Tienda 1' })];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
 
     const section = within(qrSection());
@@ -127,23 +128,23 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
   // F2/F3 — el payload generado contiene el CodigoQr real y el monto opcional embebido.
   it('F2-F3: el QR generado embebe el CodigoQr real y el monto opcional', async () => {
     qrFixtures = [qr({ idQr: 3, codigoQr: 'QR-UAT-XPAY-001', nombreTienda: 'QA UAT Tienda 1' })];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
-    await waitFor(() => expect(section.getByRole('button', { name: /Generar QR comercio/ })).not.toBeDisabled());
+    await waitFor(() => expect(section.getByRole('button', { name: /Generar QR XPAY/ })).not.toBeDisabled());
 
     const valorInput = section.getByLabelText(/Valor \(opcional/);
     await userEvent.type(valorInput, '100');
-    await userEvent.click(section.getByRole('button', { name: /Generar QR comercio/ }));
+    await userEvent.click(section.getByRole('button', { name: /Generar QR XPAY/ }));
 
-    await waitFor(() => expect(section.getByAltText('QR del comercio')).toBeInTheDocument());
+    await waitFor(() => expect(section.getByAltText('QR para pagar con XPAY')).toBeInTheDocument());
     expect(section.getByText(/qrCode=QR-UAT-XPAY-001/)).toBeInTheDocument();
   });
 
   // F4 — el QR demo hardcodeado no aparece para un comercio distinto.
   it('F4: el código demo hardcodeado nunca aparece para un comercio con su propio QR', async () => {
     qrFixtures = [qr({ idQr: 2, codigoQr: 'QR-DISTINTO-002', nombreTienda: 'Otra Tienda' })];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByText('QR-DISTINTO-002')).toBeInTheDocument());
@@ -153,11 +154,11 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
   // F5 — cero QR: mensaje claro y generación deshabilitada/ausente.
   it('F5: sin QR activos muestra mensaje claro y no permite generar', async () => {
     qrFixtures = [];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByText('No hay un QR activo configurado para este comercio.')).toBeInTheDocument());
-    expect(section.queryByRole('button', { name: /Generar QR comercio/ })).toBeNull();
+    expect(section.queryByRole('button', { name: /Generar QR XPAY/ })).toBeNull();
     expect(section.queryByText(/QR-DEMO-XPAY-QA-001/)).toBeNull();
   });
 
@@ -167,7 +168,7 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
       qr({ idQr: 10, codigoQr: 'QR-NORTE-001', nombreTienda: 'Tienda Norte' }),
       qr({ idQr: 11, codigoQr: 'QR-SUR-001', nombreTienda: 'Tienda Sur' }),
     ];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByLabelText('Selecciona una tienda / QR')).toBeInTheDocument());
@@ -181,11 +182,11 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
       qr({ idQr: 10, codigoQr: 'QR-NORTE-001', nombreTienda: 'Tienda Norte' }),
       qr({ idQr: 11, codigoQr: 'QR-SUR-001', nombreTienda: 'Tienda Sur' }),
     ];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByLabelText('Selecciona una tienda / QR')).toBeInTheDocument());
-    expect(section.getByRole('button', { name: /Generar QR comercio/ })).toBeDisabled();
+    expect(section.getByRole('button', { name: /Generar QR XPAY/ })).toBeDisabled();
   });
 
   // F8 — después de seleccionar, genera el QR seleccionado, no otro.
@@ -194,31 +195,31 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
       qr({ idQr: 10, codigoQr: 'QR-NORTE-001', nombreTienda: 'Tienda Norte' }),
       qr({ idQr: 11, codigoQr: 'QR-SUR-001', nombreTienda: 'Tienda Sur' }),
     ];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByLabelText('Selecciona una tienda / QR')).toBeInTheDocument());
 
     await userEvent.selectOptions(section.getByLabelText('Selecciona una tienda / QR'), '11');
-    await waitFor(() => expect(section.getByRole('button', { name: /Generar QR comercio/ })).not.toBeDisabled());
-    await userEvent.click(section.getByRole('button', { name: /Generar QR comercio/ }));
+    await waitFor(() => expect(section.getByRole('button', { name: /Generar QR XPAY/ })).not.toBeDisabled());
+    await userEvent.click(section.getByRole('button', { name: /Generar QR XPAY/ }));
 
-    await waitFor(() => expect(section.getByAltText('QR del comercio')).toBeInTheDocument());
+    await waitFor(() => expect(section.getByAltText('QR para pagar con XPAY')).toBeInTheDocument());
     expect(section.getByText(/qrCode=QR-SUR-001/)).toBeInTheDocument();
     expect(section.queryByText(/qrCode=QR-NORTE-001/)).toBeNull();
   });
 
-  // F9 — cambio de comercio (nueva instancia/remount) no conserva el QR del comercio anterior.
-  it('F9: un comercio distinto (nuevo montaje) nunca conserva el QR del comercio previo', async () => {
+  // F9 — cambio de comercio (nueva instancia/remount) no conserva el QR para pagar con XPAY anterior.
+  it('F9: un comercio distinto (nuevo montaje) nunca conserva el QR para pagar con XPAY previo', async () => {
     qrFixtures = [qr({ idQr: 3, codigoQr: 'QR-UAT-XPAY-001', nombreTienda: 'QA UAT Tienda 1' })];
-    const first = render(<MiComercioPage />);
+    const first = render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     await waitFor(() => expect(within(qrSection()).getByText('QR-UAT-XPAY-001')).toBeInTheDocument());
     first.unmount();
 
     idComercioActual = 2;
     qrFixtures = [qr({ idQr: 2, codigoQr: 'QR-DEMO-XPAY-QA-001', nombreTienda: 'Comercio Demo XPAY QA' })];
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByText('QR-DEMO-XPAY-QA-001')).toBeInTheDocument());
@@ -228,11 +229,11 @@ describe('XPAY-447 — MiComercioPage QR real del comercio', () => {
   // F10 — error del endpoint: no hace fallback al QR demo.
   it('F10: si GET /api/comercio/mi-qr falla, no hace fallback al QR demo hardcodeado', async () => {
     qrResponseMode = 'error';
-    render(<MiComercioPage />);
+    render(<MemoryRouter><MiComercioPage /></MemoryRouter>);
     await waitForLoaded();
     const section = within(qrSection());
     await waitFor(() => expect(section.getByText(/No fue posible cargar el QR/)).toBeInTheDocument());
     expect(section.queryByText(/QR-DEMO-XPAY-QA-001/)).toBeNull();
-    expect(section.queryByRole('button', { name: /Generar QR comercio/ })).toBeNull();
+    expect(section.queryByRole('button', { name: /Generar QR XPAY/ })).toBeNull();
   });
 });

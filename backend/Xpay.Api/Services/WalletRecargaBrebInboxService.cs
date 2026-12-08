@@ -13,8 +13,10 @@ namespace Xpay.Api.Services;
 public sealed record ResultadoRecargaBrebInbox(long IdCaso,string Estado,long? IdRecarga,long? IdWallet);
 
 public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguration config,
-    ControlOperacionesFinancieras control,IPassportPaymentClient passport,ILogger<WalletRecargaBrebInboxService> logger)
+    ControlOperacionesFinancieras control,IPassportPaymentClient passport,ILogger<WalletRecargaBrebInboxService> logger,
+    ComercioPasarelaAplicacionService? pasarela=null)
 {
+    private readonly PassportInboundOwnershipService ownership=new(db);
     public const string Consulta="CONSULTA_PASSPORT",Webhook="WEBHOOK_FIRMADO";
     private const decimal Maximo=9999999999999999.99m;
     public Task<WalletRecargaBrebInbox?> ObtenerCasoAsync(long id,CancellationToken ct=default)=>db.WalletRecargasBrebInbox.AsNoTracking().SingleOrDefaultAsync(x=>x.IdInbox==id,ct);
@@ -65,6 +67,8 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
         if(row.EstadoPassport!="SETTLED")row.EstadoPassport=status;
         if(fuente==Consulta){row.Fuente=Consulta;row.FechaUltimaConsulta=DateTime.UtcNow;}else if(row.Fuente!=Consulta||row.FechaUltimaConsulta is null)row.Fuente=Webhook;
         row.IdEventoFirmado??=evento;row.FechaActualizacion=DateTime.UtcNow;
+        if(p.SettledAt is not null&&DateTimeOffset.TryParse(p.SettledAt,CultureInfo.InvariantCulture,DateTimeStyles.None,out var settled))
+            row.FechaLiquidacionPassport??=settled.UtcDateTime;
         var error=Validar(p,expected,account);
         if(error is not null&&error!="DATOS_INCOMPLETOS"&&error!="PAGO_NO_LIQUIDADO")row.Conflicto=true;
         row.Motivo=row.Conflicto?"DATOS_CONTRADICTORIOS":error??(row.ReferenciaQr is null?"SIN_REFERENCIA":"APLICACION_PENDIENTE");
@@ -81,6 +85,10 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
 
     private async Task<ResultadoRecargaBrebInbox> AplicarAutomaticamenteAsync(long id,CancellationToken ct)
     {
+        // Reuse the SAME authenticated evidence and bank scanner. A merchant
+        // payment cannot fall through to personal-wallet manual assignment.
+        if(pasarela is not null&&await pasarela.ProcesarInboxAsync(id,ct))
+            return Resultado(await ObtenerCasoAsync(id,ct)??throw new KeyNotFoundException());
         var before=await ObtenerCasoAsync(id,ct)??throw new KeyNotFoundException();
         db.ChangeTracker.Clear();await using var tx=await db.Database.BeginTransactionAsync(ct);await Lock(before.PassportPaymentId,ct);
         var row=await db.WalletRecargasBrebInbox.SingleAsync(x=>x.IdInbox==id,ct);
@@ -129,12 +137,16 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
         if(expectedWallet is long w&&w!=aplicada.IdWallet)throw new InvalidOperationException("El pago ya se abonó a otra Wallet y no se puede reasignar.");
         row.IdRecarga=aplicada.IdRecarga;row.IdWallet=aplicada.IdWallet;row.Estado="APLICADA";if(!row.Conflicto)row.Motivo=null;return true;
     }
-    private async Task<bool> EsOtroProducto(WalletRecargaBrebInbox row,CancellationToken ct)=>await db.LibranzaLotesRecaudo.AsNoTracking().AnyAsync(x=>x.PassportPaymentId==row.PassportPaymentId||row.ReferenciaQr!=null&&x.ReferenciaPublica==row.ReferenciaQr,ct);
+    private async Task<bool> EsOtroProducto(WalletRecargaBrebInbox row,CancellationToken ct)=>
+        await ownership.EsReferenciaPasarelaAsync(row.ReferenciaQr,row.PassportPaymentId,ct)
+        ||await db.LibranzaLotesRecaudo.AsNoTracking().AnyAsync(x=>x.PassportPaymentId==row.PassportPaymentId||row.ReferenciaQr!=null&&x.ReferenciaPublica==row.ReferenciaQr,ct);
     private bool PruebaCompleta(WalletRecargaBrebInbox r)=>r.PassportAccountId==CuentaConfigurada()&&r.Direccion=="INBOUND"&&r.EstadoPassport=="SETTLED"&&r.Moneda=="COP"&&r.Valor is >0 and <=Maximo&&decimal.Round(r.Valor.Value,2)==r.Valor&&r.Motivo is not ("DATOS_INCOMPLETOS" or "PAGO_NO_LIQUIDADO");
 
     private async Task AbonarAsync(WalletRecargaBrebInbox row,long idWallet,long? qr,long? usuario,long? actor,string? soporte,CancellationToken ct)
     {
         control.ExigirInterruptor();
+        if(!await ownership.TryClaimAsync(row.PassportPaymentId,PassportInboundOwnershipService.Recarga,idWallet,ct))
+            throw new InvalidOperationException("El pago pertenece a otro producto y requiere revisión.");
         var wallet=await db.Wallets.FromSqlInterpolated($"SELECT * FROM wallets WITH (UPDLOCK,ROWLOCK) WHERE id_wallet = {idWallet}").SingleOrDefaultAsync(ct);
         if(wallet is null||wallet.Estado!="ACTIVA"||wallet.TipoWallet!="PERSONA")throw new InvalidOperationException("La Wallet no está disponible para aplicar la recarga.");
         var saldo=await db.WalletSaldos.FromSqlInterpolated($"SELECT * FROM wallet_saldos WITH (UPDLOCK,ROWLOCK) WHERE id_wallet = {idWallet}").SingleAsync(ct);
@@ -179,6 +191,6 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
         if(p.AccountId is null||p.Direction is null||p.Amount?.Value is null||p.Amount.Currency is null)return "DATOS_INCOMPLETOS";
         return null;
     }
-    private async Task Lock(string payment,CancellationToken ct){if(await AppLockHelper.AdquirirAsync(db,$"XPAY:WALLET_RECARGA_PAGO:{payment}",ct)<0)throw new InvalidOperationException("La recarga está siendo revisada. Intenta de nuevo.");}
+    private async Task Lock(string payment,CancellationToken ct){await ownership.LockAsync(payment,ct);if(await AppLockHelper.AdquirirAsync(db,$"XPAY:WALLET_RECARGA_PAGO:{payment}",ct)<0)throw new InvalidOperationException("La recarga está siendo revisada. Intenta de nuevo.");}
     private static ResultadoRecargaBrebInbox Resultado(WalletRecargaBrebInbox r)=>new(r.IdInbox,r.Estado,r.IdRecarga,r.IdWallet);
 }
