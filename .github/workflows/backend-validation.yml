@@ -6,8 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
-  SA_PASSWORD: "XpayCI@2024!"
   DB_NAME: "XPAY_MVP"
   API_PORT: "5000"
 
@@ -16,25 +18,11 @@ jobs:
     name: Compile, Run & Test API
     runs-on: ubuntu-latest
 
-    services:
-      sqlserver:
-        image: mcr.microsoft.com/mssql/server:2022-latest
-        env:
-          ACCEPT_EULA: "Y"
-          SA_PASSWORD: "XpayCI@2024!"
-          MSSQL_PID: Developer
-        ports:
-          - 1433:1433
-        options: >-
-          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'XpayCI@2024!' -Q 'SELECT 1' -b -C"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 12
-          --health-start-period 15s
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -52,49 +40,72 @@ jobs:
           sudo ACCEPT_EULA=Y apt-get install -y mssql-tools18 unixodbc-dev
           echo "/opt/mssql-tools18/bin" >> "$GITHUB_PATH"
 
-      - name: Wait for SQL Server to accept connections
+      - name: Iniciar SQL efimero con clave aleatoria de esta ejecucion
         run: |
-          echo "Esperando a que SQL Server acepte conexiones..."
-          for i in $(seq 1 30); do
-            sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" \
-              -Q "SELECT 1" -b -C 2>/dev/null && echo "SQL Server listo." && break
-            echo "  intento $i/30 – reintentando en 5s..."
-            sleep 5
+          set -euo pipefail
+          umask 077
+          [[ "${GITHUB_ACTIONS:-}" == "true" && "${RUNNER_ENVIRONMENT:-}" == "github-hosted" ]]
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          qa_container="xpay-backend-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          qa_run="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          qa_sql_secret="aA1!$(openssl rand -hex 32)"
+          # Mask before use. This disposable key is never versioned or uploaded.
+          printf '::add-mask::%s\n' "$qa_sql_secret"
+          export MSSQL_SA_PASSWORD="$qa_sql_secret"
+          {
+            printf 'SA_PASSWORD=%s\n' "$qa_sql_secret"
+            printf 'SQLCMDPASSWORD=%s\n' "$qa_sql_secret"
+            printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_MVP;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
+          } >> "$GITHUB_ENV"
+          docker run --detach --name "$qa_container" \
+            --label xpay.backend-validation=qa --label "xpay.run=$qa_run" \
+            --publish 127.0.0.1:1433:1433 \
+            --env ACCEPT_EULA=Y --env MSSQL_PID=Developer --env MSSQL_SA_PASSWORD \
+            mcr.microsoft.com/mssql/server:2022-latest > /dev/null
+          export SQLCMDPASSWORD="$qa_sql_secret"
+          qa_ready=false
+          for attempt in $(seq 1 40); do
+            if sqlcmd -S 127.0.0.1,1433 -U sa -d master -b -C -Q 'SELECT 1' > /dev/null 2>&1; then
+              qa_ready=true
+              break
+            fi
+            sleep 3
           done
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -Q "SELECT @@VERSION" -b -C
+          unset SQLCMDPASSWORD MSSQL_SA_PASSWORD qa_sql_secret
+          [[ "$qa_ready" == "true" ]] || { echo 'SQL efimero no inicio; no se ejecutaran pruebas.'; exit 1; }
 
       - name: Crear base de datos y ejecutar migraciones
         run: |
           set -euo pipefail
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -b -C \
+          sqlcmd -S localhost,1433 -U sa -b -C \
             -Q "IF DB_ID('$DB_NAME') IS NULL CREATE DATABASE [$DB_NAME]; PRINT 'DB $DB_NAME lista.'"
           # Exercise the real upgrade order: the deployed account/recipient
           # schemas 066/067 exist before the additive merchant QR schemas.
           migration_files=()
           for migration in database/*.sql; do
             case "${migration##*/}" in
-              063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql) ;;
+              063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql|069_comercio_tarifas_cobro.sql) ;;
               *) migration_files+=("$migration") ;;
             esac
           done
-          migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql)
+          migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql database/069_comercio_tarifas_cobro.sql)
           for migration in "${migration_files[@]}"; do
             base="$(basename "$migration")"
             if [ "$base" = "008_seed_qa_dataset.sql" ]; then
               # 008 es seed exclusivo de QA/dev — CI usa en su lugar el
               # fixture mínimo scripts/ci/ci_admin_xpay_fixture.sql.
               echo "--- Ejecutando fixture CI en lugar de 008_seed_qa_dataset.sql ---"
-              sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+              sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
                 -i scripts/ci/ci_admin_xpay_fixture.sql
             elif [ "$base" = "065_pasarela_piloto_privado.sql" ]; then
               # Explicit opt-in confined to this fresh synthetic SQL container/connection.
               pilot_ci_script="$(mktemp)"
               printf "EXEC sys.sp_set_session_context @key=N'XPAY_PRIVATE_PILOT_DDL', @value=N'XPAY_MVP';\n:r %s\n" "$migration" > "$pilot_ci_script"
-              sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C -i "$pilot_ci_script"
+              sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C -i "$pilot_ci_script"
               rm -f "$pilot_ci_script"
             else
               echo "--- Ejecutando $base ---"
-              sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+              sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
                 -i "$migration"
             fi
           done
@@ -108,7 +119,7 @@ jobs:
           # (-b -C) que el loop, de modo que cualquier error SQL falle el job.
           # Ninguna otra migración se reejecuta.
           echo "--- Revalidando migración 035 (segunda ejecución — prueba de idempotencia/reentrancia) ---"
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/035_cartera_solicitud_cupo.sql
           echo "Migración 035 revalidada (segunda ejecución OK)."
 
@@ -119,7 +130,7 @@ jobs:
           # Se reejecuta contra la misma BD efímera con los mismos flags (-b -C)
           # para probar esa reentrancia.
           echo "--- Revalidando migración 036 (segunda ejecución — prueba de idempotencia/reentrancia) ---"
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/036_cartera_intento_resultado_riesgo.sql
           echo "Migración 036 revalidada (segunda ejecución OK)."
 
@@ -129,7 +140,7 @@ jobs:
           # índice/backfill). Se reejecuta contra la misma BD efímera con los
           # mismos flags (-b -C) para probar esa reentrancia.
           echo "--- Revalidando migración 037 (segunda ejecución — prueba de idempotencia/reentrancia) ---"
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/037_cartera_intento_resultado_purgado.sql
           echo "Migración 037 revalidada (segunda ejecución OK)."
 
@@ -140,7 +151,7 @@ jobs:
           # contra la misma BD efímera con los mismos flags (-b -C) para probar
           # esa reentrancia.
           echo "--- Revalidando migración 038 (segunda ejecución — prueba de idempotencia/reentrancia) ---"
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/038_cartera_consumo_resultado_riesgo.sql
           echo "Migración 038 revalidada (segunda ejecución OK)."
 
@@ -150,19 +161,19 @@ jobs:
           # Se reejecuta contra la misma BD efímera con los mismos flags (-b -C)
           # para probar esa reentrancia.
           echo "--- Revalidando migración 045 (segunda ejecución — prueba de idempotencia/reentrancia) ---"
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/045_cartera_solicitud_sin_monto_y_politica_aplicada.sql
           echo "Migración 045 revalidada (segunda ejecución OK)."
 
           # PIN de seis dígitos: la columna nullable se agrega sin cambiar
           # hashes ni asignar longitud a los PIN anteriores. Repetir el script
           # confirma que el cambio de esquema es idempotente.
-          sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C \
+          sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C \
             -i database/053_pin_transaccional_seis_digitos.sql
           # Registro guiado: comprobar reentrancia y estructura aditiva antes
           # de iniciar el backend que mapea las nuevas columnas/tablas.
           for migration in database/055_persona_domicilio_dane.sql database/056_wallet_preparacion_publica.sql; do
-            sqlcmd -S localhost,1433 -U sa -P "$SA_PASSWORD" -d "$DB_NAME" -b -C -i "$migration"
+            sqlcmd -S localhost,1433 -U sa -d "$DB_NAME" -b -C -i "$migration"
           done
 
       - name: dotnet restore
@@ -180,18 +191,9 @@ jobs:
             --configuration Release \
             --logger "trx;LogFileName=backend-validation.trx" \
             --results-directory artifacts/test-results
-        env:
-          # M2.3b2 — habilita las pruebas de integración de concurrencia SQL
-          # (CarteraConsultaRiesgoConcurrencyTests) contra la BD efímera ya
-          # migrada arriba. Sin esta variable esos dos tests hacen early-return
-          # (PASS) en local; con ella corren de verdad. Mismo valor exacto que
-          # el step "Iniciar backend en background".
-          ConnectionStrings__XpayConnection: "Server=localhost,1433;Database=XPAY_MVP;User Id=sa;Password=XpayCI@2024!;TrustServerCertificate=True;"
 
       - name: Verify SQL families executed without silent skips
         run: python3 scripts/ci/verify-merchant-qr-sql.py artifacts/test-results/backend-validation.trx
-        env:
-          ConnectionStrings__XpayConnection: "Server=localhost,1433;Database=XPAY_MVP;User Id=sa;Password=XpayCI@2024!;TrustServerCertificate=True;"
 
       - name: Preserve exact test source
         if: always()
@@ -222,7 +224,6 @@ jobs:
             > /tmp/backend.log 2>&1 &
           echo "BACKEND_PID=$!" >> "$GITHUB_ENV"
         env:
-          ConnectionStrings__XpayConnection: "Server=localhost,1433;Database=XPAY_MVP;User Id=sa;Password=XpayCI@2024!;TrustServerCertificate=True;"
           ASPNETCORE_URLS: "http://+:5000"
           ASPNETCORE_ENVIRONMENT: Development
           RateLimiting__LoginPermitLimit: "200"
@@ -245,10 +246,22 @@ jobs:
           API_URL: "http://localhost:5000"
           DB_HOST: "localhost,1433"
           DB_NAME: ${{ env.DB_NAME }}
-          SA_PASSWORD: ${{ env.SA_PASSWORD }}
 
       - name: Imprimir log del backend (solo en fallo)
         if: failure()
         run: |
           echo "════ Log del backend ════"
           cat /tmp/backend.log || true
+
+      - name: Eliminar solo SQL efimero de esta ejecucion
+        if: always()
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]+$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]+$ ]]
+          qa_container="xpay-backend-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          if docker container inspect "$qa_container" > /dev/null 2>&1; then
+            qa_label_run="$(docker container inspect "$qa_container" --format '{{ index .Config.Labels "xpay.run" }}')"
+            qa_label_scope="$(docker container inspect "$qa_container" --format '{{ index .Config.Labels "xpay.backend-validation" }}')"
+            [[ "$qa_label_run" == "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" && "$qa_label_scope" == "qa" ]]
+            docker rm --force "$qa_container" > /dev/null
+          fi

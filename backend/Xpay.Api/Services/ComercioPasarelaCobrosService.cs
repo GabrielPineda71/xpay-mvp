@@ -212,7 +212,15 @@ public sealed class ComercioPasarelaCobrosService(
                 PassportAccountId = account, PassportCustomerId = customer, PassportKeyId = key,
                 CreadoUtc = now, ActualizadoUtc = now, VenceUtc = now.AddMinutes(30), Estado = "CREATING"
             };
-            db.PasarelaCobros.Add(row); await db.SaveChangesAsync(ct); await tx.CommitAsync(ct);
+            // Freeze the merchant fee in the same durable reservation as the
+            // original gross order. A lost provider response never re-prices it.
+            var tarifa = await new ComercioTarifaService(db).ResolverAsync(scope.IdComercioAliado,
+                comercio.IdUnidadNegocio, now, ct: ct);
+            _ = ComercioTarifaCalculador.Calcular(row.Monto, tarifa.Formula);
+            db.PasarelaCobros.Add(row); await db.SaveChangesAsync(ct);
+            var liquidacion = ComercioTarifaService.CrearAplicacion(tarifa, row.Monto, idCobro: row.IdCobro, creadoUtc: now);
+            db.PasarelaTarifasAplicadas.Add(liquidacion); await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
         }
         // Durable reservation commits BEFORE any provider HTTP. Replays never
         // issue another POST, including a lost response or cancellation.
@@ -283,6 +291,12 @@ public sealed class ComercioPasarelaCobrosService(
         var (desde,hasta) = Rango(filtros);
         if(desde.HasValue)pagos=pagos.Where(x=>x.Fecha>=desde.Value);
         if(hasta.HasValue)pagos=pagos.Where(x=>x.Fecha<hasta.Value);
+        var netos = from p in pagos.Where(x => x.Estado == "PAID")
+                    join t in db.PasarelaTarifasAplicadas.AsNoTracking() on p.IdPago equals t.IdPago into ts
+                    from t in ts.DefaultIfEmpty()
+                    select new { Comision = t == null ? 0m : t.Comision,
+                        Iva = t == null ? 0m : t.ValorIva, Descuento = t == null ? 0m : t.TotalDescuento,
+                        Neto = t == null ? p.Monto : t.Neto };
         return new(await pagos.CountAsync(x => x.IdCobro != null && x.Estado == "PAID", ct),
             await pagos.Where(x => x.IdCobro != null && x.Estado == "PAID").SumAsync(x => (decimal?)x.Monto, ct) ?? 0m,
             await pagos.CountAsync(x => x.IdQrFijo != null && x.Estado == "PAID", ct),
@@ -291,7 +305,11 @@ public sealed class ComercioPasarelaCobrosService(
             await pagos.Where(x => x.Estado == "REVIEW"&&x.FondosRecibidosCop).SumAsync(x => (decimal?)x.Monto, ct) ?? 0m,
             await cobros.CountAsync(x => (x.Estado == "PENDING" || x.Estado == "CREATING" || x.Estado == "GENERATION_UNCERTAIN") && x.VenceUtc > now, ct),
             await cobros.Where(x => (x.Estado == "PENDING" || x.Estado == "CREATING" || x.Estado == "GENERATION_UNCERTAIN") && x.VenceUtc > now).SumAsync(x => (decimal?)x.Monto, ct) ?? 0m,
-            PuedeCrearCobros:puedeCrearCobros, PuedeCrearQrFijos:PuedeCrearQrFijos(scope));
+            PuedeCrearCobros:puedeCrearCobros, PuedeCrearQrFijos:PuedeCrearQrFijos(scope),
+            TotalComisiones: await netos.SumAsync(x => (decimal?)x.Comision, ct) ?? 0m,
+            TotalIva: await netos.SumAsync(x => (decimal?)x.Iva, ct) ?? 0m,
+            TotalDescuentos: await netos.SumAsync(x => (decimal?)x.Descuento, ct) ?? 0m,
+            TotalNeto: await netos.SumAsync(x => (decimal?)x.Neto, ct) ?? 0m);
     }
 
     private bool PuedeEmitirCobros(ComercioScope scope)
@@ -315,9 +333,14 @@ public sealed class ComercioPasarelaCobrosService(
         var rows=await (from p in FiltrarPagos(scope)
                       join c in db.PasarelaCobros on p.IdCobro equals c.IdCobro into cs from c in cs.DefaultIfEmpty()
                       join f in db.PasarelaQrsFijos on p.IdQrFijo equals f.IdQrFijo into fs from f in fs.DefaultIfEmpty()
+                      join t in db.PasarelaTarifasAplicadas.AsNoTracking() on p.IdPago equals t.IdPago into ts from t in ts.DefaultIfEmpty()
                       orderby p.IdPago descending
                       select new IngresoPasarelaResponse(p.IdPublico, c == null ? null : c.IdPublico,
-                          f == null ? null : f.IdPublico, p.Estado, p.Monto, p.Moneda, p.Fecha, p.Motivo)).Take(100).ToListAsync(ct);
+                          f == null ? null : f.IdPublico, p.Estado, p.Monto, p.Moneda, p.Fecha, p.Motivo,
+                          p.Estado != "PAID" ? null : t == null
+                              ? new LiquidacionPasarelaResponse(0, 0, 0, p.Monto, "LEGADO", null)
+                              : new LiquidacionPasarelaResponse(t.Comision, t.ValorIva, t.TotalDescuento, t.Neto, t.Origen, t.IdVersion)))
+                      .Take(100).ToListAsync(ct);
         return rows.Select(x=>x with{Fecha=Utc(x.Fecha)}).ToArray();
     }
 
@@ -346,6 +369,10 @@ public sealed class ComercioPasarelaCobrosService(
             await RevalidarAsync(scope, ct);
             var comercio = await db.Comercios.SingleAsync(x => x.IdComercio == scope.IdComercioExistente, ct);
             var now = DateTime.UtcNow;
+            // A reusable QR resolves its price separately for each settlement,
+            // but new issuance still requires an explicit configured tariff.
+            _ = await new ComercioTarifaService(db).ResolverAsync(scope.IdComercioAliado,
+                comercio.IdUnidadNegocio, now, ct: ct);
             row = new PasarelaQrFijo { IdPublico = Guid.NewGuid(), IdComercio = comercio.IdComercio,
                 IdComercioAliado = scope.IdComercioAliado, IdEstablecimiento = sede, IdUsuarioCreador = scope.IdUsuario,
                 IdWallet = comercio.IdWalletComercio!.Value, IdempotencyKey = key, RequestHash = hash,
@@ -558,7 +585,16 @@ public sealed class ComercioPasarelaCobrosService(
             EstadoVisible(row) == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), Utc(row.CreadoUtc),
             row.CompradorNombre, row.CompradorEmail, await ObtenerPagoAsync(row.IdPago, ct),
             row.IdIntegracion.HasValue ? "API" : "POS",row.IdEstablecimiento,
-            await db.ComercioEstablecimientos.AsNoTracking().Where(x=>x.IdEstablecimiento==row.IdEstablecimiento).Select(x=>x.NombreEstablecimiento).SingleOrDefaultAsync(ct));
+            await db.ComercioEstablecimientos.AsNoTracking().Where(x=>x.IdEstablecimiento==row.IdEstablecimiento).Select(x=>x.NombreEstablecimiento).SingleOrDefaultAsync(ct),
+            await ObtenerLiquidacionAsync(row, ct));
+    private async Task<LiquidacionPasarelaResponse?> ObtenerLiquidacionAsync(PasarelaCobro row, CancellationToken ct)
+    {
+        if (row.Estado == "REVIEW") return null;
+        var tarifa = await db.PasarelaTarifasAplicadas.AsNoTracking().SingleOrDefaultAsync(x => x.IdCobro == row.IdCobro, ct);
+        if (tarifa is null) return row.Estado == "PAID"
+            ? new(0, 0, 0, row.Monto, "LEGADO", null) : null;
+        return new(tarifa.Comision, tarifa.ValorIva, tarifa.TotalDescuento, tarifa.Neto, tarifa.Origen, tarifa.IdVersion);
+    }
     private async Task<PagoPasarelaResponse?> ObtenerPagoAsync(long? id, CancellationToken ct)
     {
         if (id is null) return null;

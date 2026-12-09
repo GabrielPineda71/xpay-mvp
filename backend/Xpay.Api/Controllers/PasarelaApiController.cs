@@ -61,6 +61,7 @@ public sealed class PasarelaApiController(PasarelaIntegracionService integration
             return await action(integration, scope);
         }
         catch (PasarelaNoHabilitadaException ex) { return StatusCode(503, new { success = false, message = ex.Message }); }
+        catch (ComercioTarifaNoConfiguradaException ex) { return StatusCode(503, new { success = false, codigo = "TARIFA_NO_CONFIGURADA", message = ex.Message }); }
         catch (UnauthorizedAccessException) { return Unauthorized(new { success = false, message = "La integración no está habilitada." }); }
         catch (KeyNotFoundException) { return NotFound(new { success = false, message = "El cobro no existe." }); }
         catch (PasarelaPedidoExistenteException ex) { return Conflict(new { success = false, codigo = "PEDIDO_YA_EXISTE", message = ex.Message }); }

@@ -100,6 +100,12 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
         db.WalletSaldos.Add(new WalletSaldo { IdWallet=Wallet,SaldoDisponible=0,FechaActualizacion=now });
         var aliado=new ComercioAliado { IdComercioExistente=Comercio,RazonSocial="Prueba sintética",NombreComercial="Prueba pasarela "+suffix,Nit="PQ"+suffix,TipoPersona="JURIDICA",Estado="ACTIVO",FechaSolicitud=now,CreatedAt=now,FechaInicioConvenio=DateOnly.FromDateTime(now.AddDays(-2)),FechaFinConvenio=DateOnly.FromDateTime(now.AddDays(20)) };
         db.ComerciosAliados.Add(aliado); await db.SaveChangesAsync(); Aliado=aliado.IdComercioAliado;
+        // Explicit zero-price fixture, never a platform-wide default. Tests of
+        // existing payment flows retain their gross/net equality deliberately.
+        db.ComercioTarifaVersiones.Add(new() { IdUnidadNegocio=Unidad, IdComercioAliado=Aliado,
+            VigenteDesdeUtc=now, TipoTarifa="FIJO", ValorFijo=0, Porcentaje=0,
+            ModoIva="SIN_IVA", PorcentajeIva=0, CreadoPorUsuario=Usuario, CreadoUtc=now });
+        await db.SaveChangesAsync();
         var location=new ComercioEstablecimiento { IdComercioAliado=Aliado,NombreEstablecimiento="Sede sintética",Estado="ACTIVO",CreatedAt=now };
         db.ComercioEstablecimientos.Add(location); await db.SaveChangesAsync(); Sede=location.IdEstablecimiento;
         var role=await db.Roles.SingleAsync(x=>x.Codigo=="COMERCIO" && x.Estado=="ACTIVO");
@@ -167,6 +173,9 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
         var fijoIds=await db.PasarelaQrsFijos.Where(x=>x.IdComercio==Comercio).Select(x=>x.IdQrFijo).ToArrayAsync();
         await db.PasarelaQrRecuperaciones.Where(x=>x.IdCobro!=null && cobroIds.Contains(x.IdCobro.Value)
             || x.IdQrFijo!=null && fijoIds.Contains(x.IdQrFijo.Value)).ExecuteDeleteAsync();
+        var pagoIds=await db.PasarelaPagos.Where(x=>x.IdComercio==Comercio).Select(x=>x.IdPago).ToArrayAsync();
+        await db.PasarelaTarifasAplicadas.Where(x=>x.IdCobro.HasValue&&cobroIds.Contains(x.IdCobro.Value)
+            ||x.IdPago.HasValue&&pagoIds.Contains(x.IdPago.Value)).ExecuteDeleteAsync();
         await db.PasarelaCobros.Where(x=>x.IdComercio==Comercio).ExecuteUpdateAsync(s=>s
             .SetProperty(x=>x.Estado,"REVIEW").SetProperty(x=>x.IdPago,(long?)null));
         await db.PasarelaPagos.Where(x=>x.IdComercio==Comercio).ExecuteDeleteAsync();
@@ -186,6 +195,7 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
         await db.UsuarioRoles.Where(x=>x.IdUsuario==Usuario).ExecuteDeleteAsync();
         await db.Auditorias.Where(x=>x.IdUsuario==Usuario || x.Modulo=="PASARELA" && x.IdEntidad!=null && publicIds.Contains(x.IdEntidad)).ExecuteDeleteAsync();
         await db.ComercioEstablecimientos.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();
+        await db.ComercioTarifaVersiones.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();
         await db.ComerciosAliados.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();
         await db.Comercios.Where(x=>x.IdComercio==Comercio).ExecuteUpdateAsync(s=>s.SetProperty(x=>x.IdWalletComercio,(long?)null));
         await db.WalletSaldos.Where(x=>x.IdWallet==Wallet).ExecuteDeleteAsync();

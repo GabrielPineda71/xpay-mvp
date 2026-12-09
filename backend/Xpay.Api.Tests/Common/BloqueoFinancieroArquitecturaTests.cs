@@ -66,6 +66,10 @@ public sealed class BloqueoFinancieroArquitecturaTests
         "QaClientePruebaController.Crear", "QaIdentidadPruebaController.Preparar",
         "ComerciosAliadosController.BackfillDemoContexto",
         // Configuración y catálogos: no escriben ledger, saldos ni cupos.
+        // Versionar una tarifa sólo guarda configuración/auditoría; simular
+        // sólo calcula. Su aplicación monetaria exige el interruptor en el
+        // servicio de pagos bancarios, dentro de su transacción contable.
+        "ComercioTarifasController.Guardar", "ComercioTarifasController.Simular",
         "CarteraOrdinariaController.CrearParametro", "CarteraOrdinariaController.UpsertParametro",
         "CarteraOrdinariaController.UpsertPolitica",
         "CarteraOrdinariaController.CreateGastoCobranza", "CarteraOrdinariaController.UpdateGastoCobranza",

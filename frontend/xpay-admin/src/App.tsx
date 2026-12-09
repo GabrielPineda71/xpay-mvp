@@ -38,6 +38,7 @@ import { MiEmpresaLibranzaPage } from './pages/MiEmpresaLibranzaPage.tsx';
 import { MiWalletLibranzaPage } from './pages/MiWalletLibranzaPage.tsx';
 import { ComerciosAliadosPage } from './pages/ComerciosAliadosPage.tsx';
 import { ParametrosLiquidacionPage } from './pages/ParametrosLiquidacionPage.tsx';
+import { TarifasCobroPage } from './pages/TarifasCobroPage.tsx';
 import { CarteraOrdinariaAdminPage } from './pages/CarteraOrdinariaAdminPage.tsx';
 import { MiCarteraOrdinariaPage } from './pages/MiCarteraOrdinariaPage.tsx';
 import { AdminWalletRecaudosComercioPage } from './pages/AdminWalletRecaudosComercioPage.tsx';
@@ -117,6 +118,7 @@ export default function App() {
                 <Route path="admin/nomina-autorizaciones" element={<AdminAutorizacionesAnticipoPage />} />
                 <Route path="admin/comercios-aliados" element={<ComerciosAliadosPage />} />
                 <Route path="admin/parametros-liquidacion-comercio" element={<ParametrosLiquidacionPage />} />
+                <Route path="admin/tarifas-cobro" element={<TarifasCobroPage />} />
                 <Route path="admin/cartera-ordinaria" element={<CarteraOrdinariaAdminPage />} />
                 <Route path="admin/wallet-recaudos-comercio" element={<AdminWalletRecaudosComercioPage />} />
                 <Route path="admin/wallet-cierres-comercio" element={<AdminWalletCierresDiariosComercioPage />} />
