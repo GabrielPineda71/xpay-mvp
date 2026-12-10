@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MiWalletLibranzaPage } from './MiWalletLibranzaPage.tsx';
 import { ApiError } from '../api/client.ts';
 import { prepararIntencion } from '../utils/intencionFinanciera.ts';
@@ -73,13 +73,23 @@ describe('Autorización expresa por cada Anticipo de Nómina', () => {
 
   it.each(['version', 'corte'] as const)('actualizar %s invalida la aceptación del formulario abierto', async cambio => {
     render(<MiWalletLibranzaPage />); await screen.findByRole('checkbox', { name: TEXTO }); llenar();
-    fireEvent.click(check());
-    getMock.mockResolvedValueOnce({ success: true, data: { ...CUPO,
+    fireEvent.click(check()); expect(check()).toBeChecked();
+    const actualizado = { success: true, data: { ...CUPO,
       ...(cambio === 'version' ? { versionAutorizacionDescuento: 'VERSION_NUEVA_SINTETICA' }
-        : { corteVigente: { ...CUPO.corteVigente, fechaPago: '2027-01-30' } }) } });
+        : { corteVigente: { ...CUPO.corteVigente, fechaPago: '2027-01-30' } }) } };
+    let responder!: (respuesta: typeof actualizado) => void;
+    getMock.mockImplementationOnce(() => new Promise(resolve => { responder = resolve; }));
     fireEvent.click(screen.getByRole('button', { name: 'Cargar' }));
-    await screen.findByRole('checkbox', { name: TEXTO });
-    expect(check()).not.toBeChecked(); expect(postMock).not.toHaveBeenCalled();
+    expect(getMock).toHaveBeenCalledTimes(2);
+    // El cupo anterior sigue visible mientras el segundo GET está pendiente.
+    // Encontrar el mismo checkbox no significa que ya llegó la actualización.
+    expect(check()).toBeChecked();
+    await act(async () => { responder(actualizado); });
+    await waitFor(() => {
+      expect(check()).not.toBeChecked();
+      expect(screen.getByRole('button', { name: 'Solicitar anticipo' })).toBeDisabled();
+    });
+    expect(postMock).not.toHaveBeenCalled();
   });
 
   it('un rechazo de PIN no conserva una autorización marcada para un envío posterior', async () => {
