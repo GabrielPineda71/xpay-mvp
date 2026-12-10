@@ -30,6 +30,8 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
     internal long Sede { get; private set; }
     internal long Wallet { get; private set; }
     private long platformUser, platformPerson;
+    internal long UsuarioXpay => platformUser;
+    internal long PersonaXpay => platformPerson;
     private readonly List<long> reservedUsers = new(), reservedMerchants = new();
     internal bool EmissionEnabled { get; set; } = true;
     internal ComercioScope Scope { get; private set; } = null!;
@@ -193,7 +195,7 @@ internal sealed class PasarelaSqlFixture(string connection) : IAsyncDisposable
         await db.ComercioUsuariosSolicitados.Where(x=>x.IdComercioAliado==Aliado&&x.IdUsuario==Usuario).ExecuteDeleteAsync();
         await db.ComercioUsuarios.Where(x=>x.IdUsuario==Usuario).ExecuteDeleteAsync();
         await db.UsuarioRoles.Where(x=>x.IdUsuario==Usuario).ExecuteDeleteAsync();
-        await db.Auditorias.Where(x=>x.IdUsuario==Usuario || x.Modulo=="PASARELA" && x.IdEntidad!=null && publicIds.Contains(x.IdEntidad)).ExecuteDeleteAsync();
+        await db.Auditorias.Where(x=>x.IdUsuario==Usuario || (platformUser>0&&x.IdUsuario==platformUser) || x.Modulo=="PASARELA" && x.IdEntidad!=null && publicIds.Contains(x.IdEntidad)).ExecuteDeleteAsync();
         await db.ComercioEstablecimientos.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();
         await db.ComercioTarifaVersiones.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();
         await db.ComerciosAliados.Where(x=>x.IdComercioAliado==Aliado).ExecuteDeleteAsync();

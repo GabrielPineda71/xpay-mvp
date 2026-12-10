@@ -55,7 +55,7 @@ jobs:
           {
             printf 'SA_PASSWORD=%s\n' "$qa_sql_secret"
             printf 'SQLCMDPASSWORD=%s\n' "$qa_sql_secret"
-            printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_MVP;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
+            printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_MVP;User Id=sa;Password=%s;TrustServerCertificate=True;\n' "$qa_sql_secret"
           } >> "$GITHUB_ENV"
           docker run --detach --name "$qa_container" \
             --label xpay.backend-validation=qa --label "xpay.run=$qa_run" \
@@ -184,6 +184,14 @@ jobs:
           dotnet build backend/Xpay.Api/Xpay.Api.csproj \
             --no-restore \
             --configuration Release
+
+      - name: Verificar escenario de administracion de tarifas con actores separados
+        run: |
+          dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj \
+            --configuration Release \
+            --filter "FullyQualifiedName~ComercioTarifaConfiguracionSqlTests.Guardar_versiona_solo_hacia_adelante_y_no_reescribe_snapshot_anterior" \
+            --logger "trx;LogFileName=tarifas-actores-separados.trx" \
+            --results-directory artifacts/test-results
 
       - name: dotnet test (unit)
         run: |
