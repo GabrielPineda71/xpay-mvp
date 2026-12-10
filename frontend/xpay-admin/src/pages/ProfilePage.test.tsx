@@ -11,6 +11,7 @@ import { ApiError } from '../api/client.ts';
 const mockGet = vi.fn();
 const mockPost = vi.fn();
 const mockPatch = vi.fn();
+const mockLogout = vi.fn();
 
 vi.mock('../api/client.ts', async () => {
   const actual = await vi.importActual<typeof import('../api/client.ts')>('../api/client.ts');
@@ -30,7 +31,7 @@ const mockUser: AuthUser = {
 
 vi.mock('../auth/AuthContext.tsx', async () => {
   const actual = await vi.importActual('../auth/AuthContext.tsx');
-  return { ...actual, useAuth: () => ({ user: mockUser, login: vi.fn(), logout: vi.fn(), actualizarToken: vi.fn() }) };
+  return { ...actual, useAuth: () => ({ user: mockUser, login: vi.fn(), logout: mockLogout, actualizarToken: vi.fn() }) };
 });
 
 function renderProfilePage(initialPath = '/mi-wallet/perfil') {
@@ -42,6 +43,7 @@ function renderProfilePage(initialPath = '/mi-wallet/perfil') {
       <Routes>
         <Route path="/mi-wallet/perfil" element={<ProfilePage />} />
         <Route path="/mi-wallet" element={<div>MI_WALLET_HOME</div>} />
+        <Route path="/login" element={<div>INGRESO</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -59,6 +61,7 @@ const MI_PERFIL_BASE = {
 
 beforeEach(() => {
   delete mockUser.requierePerfil;
+  mockLogout.mockReset();
   mockGet.mockReset();
   mockPost.mockReset();
   mockPatch.mockReset();
@@ -73,6 +76,16 @@ beforeEach(() => {
 });
 
 describe('ProfilePage (XPAY-392/401)', () => {
+  it('cerrar sesión queda al final de Perfil y lleva al ingreso', async () => {
+    renderProfilePage();
+    await screen.findByRole('heading', { name: 'Mi información' });
+    const botones = screen.getAllByRole('button');
+    expect(botones[botones.length - 1]).toHaveTextContent('Cerrar sesión');
+    await userEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+    expect(mockLogout).toHaveBeenCalledOnce();
+    expect(screen.getByText('INGRESO')).toBeInTheDocument();
+  });
+
   it('antes de aprobar identidad guía a Mi Wallet sin consultar ni registrar una llave', async () => {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/kyc/mi-estado') return Promise.resolve({ success: true, data: { estadoKyc: 'NO_INICIADO' } });

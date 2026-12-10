@@ -31,10 +31,8 @@ interface WalletHeroProps {
   brebEnviosHabilitado?: boolean;
 }
 
-// Franja verde: marca + notificaciones + perfil + acciones principales.
-// El panel de perfil (ProfileSheet) NO vive aquí — lo monta WalletShell,
-// una sola instancia, para que este botón y el de BottomNav abran
-// siempre el mismo panel sin duplicarlo.
+// Franja verde: marca, notificaciones, acceso directo a Perfil y acciones.
+// El icono de Perfil delega la navegación al contenedor, sin abrir un menú.
 //
 // XPAY-431 (Block C v1) — el badge de la campana ya NO recibe
 // `hasNotifications` como prop fija (era siempre `false`, ver Layout.tsx
@@ -42,7 +40,7 @@ interface WalletHeroProps {
 // directamente a WalletNotificationsContext, la misma pieza de estado
 // compartido que UserWalletPage.tsx alimenta con cada carga/poll de
 // movimientos. El panel de notificaciones vive aquí, con su propio estado
-// local de abierto/cerrado (mismo patrón que ProfileSheet en WalletShell).
+// local de abierto/cerrado.
 export function WalletHero({ onOpenProfile, onAction, mostrarAcciones = true, brebEnviosHabilitado = false }: WalletHeroProps) {
   const [notifOpen, setNotifOpen] = useState(false);
   const { unreadCount, notifications, markAllAsSeen } = useWalletNotifications();

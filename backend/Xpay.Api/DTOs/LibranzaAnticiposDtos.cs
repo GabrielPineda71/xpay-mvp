@@ -30,6 +30,8 @@ public class MiCupoResponse
     public string   PeriodicidadPago    { get; set; } = string.Empty;
     public CorteVigenteResponse? CorteVigente { get; set; }
     public bool PuedeSolicitarAnticipo { get; set; }
+    public string VersionAutorizacionDescuento { get; set; } = Common.AutorizacionDescuentoNomina.Version;
+    public string TextoAutorizacionDescuento { get; set; } = Common.AutorizacionDescuentoNomina.Texto;
     public string? MotivoBloqueo { get; set; }
     public List<AnticipoResponse> AnticiposPendientesAnteriores { get; set; } = [];
     public List<AnticipoResponse> AnticiposActivos { get; set; } = [];
@@ -67,6 +69,8 @@ public class SolicitarAnticipoRequest : IConPinTransaccional
 {
     public decimal ValorSolicitado { get; set; }
     public string? FechaSimulada   { get; set; }
+    public bool AutorizaDescuentoNomina { get; set; }
+    public string? VersionAutorizacionDescuento { get; set; }
     // PIN transaccional: lo verifica y borra RequierePinTransaccional antes de la action.
     public string? Pin { get; set; }
 }

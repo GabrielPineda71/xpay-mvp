@@ -8,6 +8,8 @@ import { ApiError } from '../api/client.ts';
 
 const mockGet = vi.fn();
 const mockPost = vi.fn();
+const VERSION = 'ANTICIPO_DESCUENTO_NOMINA_20261210_V1';
+const TEXTO = 'Autorizo de forma expresa e irrevocable el descuento del valor total de este anticipo del próximo pago de mi nómina o de mi liquidación si termina mi contrato antes del descuento, dentro de los límites legales aplicables.';
 vi.mock('../api/client.ts', async () => {
   const actual = await vi.importActual<typeof import('../api/client.ts')>('../api/client.ts');
   return { ...actual, get: (...a: unknown[]) => mockGet(...a), post: (...a: unknown[]) => mockPost(...a) };
@@ -16,6 +18,7 @@ vi.mock('../api/client.ts', async () => {
 const cupo = {
   idConvenio: 5, nombreEmpresa: 'Empresa Prueba', idEmpleado: 8, nombresEmpleado: 'Ana Prueba',
   numeroDocumento: '1', periodicidadPago: 'MENSUAL', anticiposActivos: [], historialAnticipos: [],
+  versionAutorizacionDescuento: VERSION, textoAutorizacionDescuento: TEXTO,
   corteVigente: {
     diaPago: 30, periodoInicio: 1, periodoFin: 30, fechaPago: '2026-11-30', valorPagoProgramado: 600000,
     porcentajeCupo: 30, cupoBase: 180000, cupoUsado: 0, cupoDisponible: 180000, fechaSimulada: '2026-11-12', esDiaPago: false,
@@ -37,6 +40,7 @@ async function llenar(pin: string) {
   render(<MiWalletLibranzaPage />);
   await user.type(await screen.findByPlaceholderText('100000'), '100000');
   if (pin) await user.type(screen.getByLabelText('PIN transaccional (6 dígitos)'), pin);
+  await user.click(screen.getByRole('checkbox', { name: TEXTO }));
   return user;
 }
 
@@ -68,7 +72,7 @@ describe('MiWalletLibranzaPage — PIN transaccional', () => {
 
     await waitFor(() => expect(mockPost).toHaveBeenCalledWith(
       '/api/libranza/cliente/anticipos',
-      { valorSolicitado: 100000, pin: '025801' },
+      { valorSolicitado: 100000, pin: '025801', autorizaDescuentoNomina: true, versionAutorizacionDescuento: VERSION },
       expect.objectContaining({ 'Idempotency-Key': expect.any(String) }),
     ));
   });

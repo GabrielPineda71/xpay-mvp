@@ -1,0 +1,8 @@
+.wallet-qr-share { margin-top: 12px; }
+.wallet-qr-share > button { min-height: 44px; }
+.wallet-qr-share-hint,
+.wallet-qr-share-message { font-size: 0.875rem; line-height: 1.5; }
+.wallet-qr-share-hint { color: var(--xpay-text-secondary, #526362); margin: 8px 0; }
+.wallet-qr-share-message { overflow-wrap: anywhere; }
+.wallet-qr-share-message p { margin: 8px 0; }
+.wallet-qr-share-save { display: inline-block; padding: 10px 0; }

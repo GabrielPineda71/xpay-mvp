@@ -1,10 +1,9 @@
-// XPAY-415 — simplificación visual de Mi Wallet: limpieza de textos técnicos/
-// QA repetitivos, tarjeta de saldo sin nombre técnico interno, y nuevo bloque
-// "Últimos movimientos" (máximo 10, mismos datos/orden que ya entrega
-// GET /api/reportes/mi-estado-cuenta — sin endpoint nuevo). CERO red real:
-// api/client.ts está completamente mockeado.
+// Wallet: saludo con nombres canónicos, tarjeta privada y acceso al historial.
+// Los controles KYC y las operaciones existentes conservan sus contratos.
+// CERO red real: api/client.ts está completamente mockeado.
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { UserWalletPage } from './UserWalletPage.tsx';
 import type { AuthUser } from '../auth/AuthContext.tsx';
@@ -68,7 +67,7 @@ const CUENTA_BASE = {
 };
 
 function apiRoutedGet(path: string) {
-  if (path === '/api/wallets/mi-wallet') return Promise.resolve({ success: true, data: { idWallet: 2, idPersona: 3, nombreWallet: 'Wallet qa.usuario1', estado: 'ACTIVA' } });
+  if (path === '/api/wallets/mi-wallet') return Promise.resolve({ success: true, data: { idWallet: 2, idPersona: 3, nombreWallet: 'Wallet qa.usuario1', nombres: 'Juana María', estado: 'ACTIVA' } });
   if (path === '/api/reportes/mi-estado-cuenta') return Promise.resolve({ success: true, data: CUENTA_BASE });
   if (path === '/api/kyc/mi-estado') return Promise.resolve({ success: true, data: { estadoKyc: 'APROBADO' } });
   if (path === '/api/breb/mi-llave') return Promise.resolve({ success: true, data: null });
@@ -97,7 +96,7 @@ beforeEach(() => {
 describe('UserWalletPage — Mi Wallet simplificado (XPAY-415)', () => {
   it('A: ya no muestra el encabezado técnico QA (Usuario:/Wallet #/QA-Demo, auto-refresh, verificación de identidad repetitiva)', async () => {
     renderWalletAt('saldo');
-    await waitFor(() => expect(screen.getByText('Últimos movimientos')).toBeInTheDocument());
+    await screen.findByRole('region', { name: 'Mi Wallet' });
 
     expect(screen.queryByText(/^Usuario:/)).not.toBeInTheDocument();
     expect(screen.queryByText(/QA \/ Demo/i)).not.toBeInTheDocument();
@@ -117,15 +116,11 @@ describe('UserWalletPage — Mi Wallet simplificado (XPAY-415)', () => {
 
   it('B: la tarjeta de saldo ya no muestra el nombre técnico interno de la wallet, ni el usuario (XPAY-422 A4)', async () => {
     renderWalletAt('saldo');
-    await waitFor(() => expect(screen.getByText('Últimos movimientos')).toBeInTheDocument());
+    await screen.findByRole('region', { name: 'Mi Wallet' });
     expect(screen.queryByText('Wallet qa.usuario1')).not.toBeInTheDocument();
 
-    // XPAY-422 A3/A4 — el usuario ahora se identifica FUERA de la tarjeta de
-    // saldo, en un párrafo propio ("wallet-username-label"); HeroBalanceCard
-    // ya no recibe ni renderiza ningún prop de usuario/título.
-    const usernameLabel = document.querySelector('.wallet-username-label');
-    expect(usernameLabel).not.toBeNull();
-    expect(usernameLabel).toHaveTextContent('qa.usuario1');
+    expect(screen.getByRole('heading', { name: 'Hola, Juana María' })).toBeInTheDocument();
+    expect(screen.queryByText('qa.usuario1')).not.toBeInTheDocument();
 
     const balanceCard = document.querySelector('.wallet-balance-card');
     expect(balanceCard).not.toBeNull();
@@ -143,8 +138,7 @@ describe('UserWalletPage — Mi Wallet simplificado (XPAY-415)', () => {
         : apiRoutedGet(path));
     await waitFor(() => expect(screen.getByText('Pendiente')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'Actualizar estado' })).toBeInTheDocument();
-    // El párrafo de usuario sigue visible igual, independiente del KYC.
-    expect(document.querySelector('.wallet-username-label')).toHaveTextContent('qa.usuario1');
+    expect(screen.getByRole('heading', { name: 'Hola, Juana María' })).toBeInTheDocument();
   });
 
   it('G: KYC NO_INICIADO conserva badge, nota y botón "Iniciar verificación" sin cambios (XPAY-422 A2)', async () => {
@@ -156,36 +150,45 @@ describe('UserWalletPage — Mi Wallet simplificado (XPAY-415)', () => {
     expect(screen.getByRole('button', { name: 'Iniciar verificación' })).toBeInTheDocument();
   });
 
-  it('B: muestra "Últimos movimientos" con como máximo 10 filas aunque existan más (15 en el fixture)', async () => {
+  it('no expone movimientos ni el enlace antiguo en la pantalla de saldo', async () => {
     renderWalletAt('saldo');
-    await waitFor(() => expect(screen.getByText('Últimos movimientos')).toBeInTheDocument());
-
-    // Reutiliza la misma clase .wallet-movement-item que el tab Movimientos.
-    const filas = document.querySelectorAll('.wallet-movement-item');
-    expect(filas.length).toBe(10);
-    // Orden ya entregado por el backend (más reciente primero) — el primer
-    // movimiento del fixture es el más reciente.
-    expect(screen.getByText('Movimiento sintético 1')).toBeInTheDocument();
-    expect(screen.queryByText('Movimiento sintético 11')).not.toBeInTheDocument();
-  });
-
-  it('B: "Ver todos los movimientos" navega al tab Movimientos completo (con los 15)', async () => {
-    const { router } = renderWalletAt('saldo');
-    await waitFor(() => expect(screen.getByText('Últimos movimientos')).toBeInTheDocument());
-
-    screen.getByRole('button', { name: 'Ver todos los movimientos' }).click();
-    await waitFor(() => expect(router.state.location.search).toContain('tab=movimientos'));
-    await waitFor(() => expect(screen.getByText('Movimientos (15)')).toBeInTheDocument());
-  });
-
-  it('B: estado vacío razonable cuando no hay movimientos', async () => {
-    renderWalletAt('saldo', (path: string) =>
-      path === '/api/reportes/mi-estado-cuenta'
-        ? Promise.resolve({ success: true, data: { ...CUENTA_BASE, movimientos: [] } })
-        : apiRoutedGet(path));
-    await waitFor(() => expect(screen.getByText('Últimos movimientos')).toBeInTheDocument());
-    expect(screen.getByText('Sin movimientos registrados.')).toBeInTheDocument();
+    await screen.findByRole('region', { name: 'Mi Wallet' });
+    expect(screen.queryByText('Últimos movimientos')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Ver todos los movimientos' })).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.wallet-movement-item')).toHaveLength(0);
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('tocar el saldo abre todos los movimientos conservando el historial', async () => {
+    const user = userEvent.setup();
+    const { router } = renderWalletAt('saldo');
+    await user.click(await screen.findByRole('button', { name: 'Ver movimientos' }));
+    expect(router.state.location.search).toContain('tab=movimientos');
+    expect(await screen.findByText('Movimientos (15)')).toBeInTheDocument();
+    expect(document.querySelectorAll('.wallet-movement-item')).toHaveLength(15);
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('el ojo oculta del DOM saldo disponible y retenido sin impedir abrir movimientos', async () => {
+    const user = userEvent.setup();
+    renderWalletAt('saldo', path => path === '/api/reportes/mi-estado-cuenta'
+      ? Promise.resolve({ success: true, data: { ...CUENTA_BASE, saldoRetenido: 7000 } }) : apiRoutedGet(path));
+    await user.click(await screen.findByRole('button', { name: 'Ocultar saldo' }));
+    expect(document.body.textContent).not.toMatch(/96[.,]?112|7[.,]?000/);
+    expect(screen.getByRole('button', { name: 'Mostrar saldo' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Ver movimientos' })).toBeEnabled();
+    await user.click(screen.getByRole('button', { name: 'Mostrar saldo' }));
+    expect(document.body.textContent).toMatch(/96[.,]?112/);
+    expect(screen.getByRole('button', { name: 'Ocultar saldo' })).toHaveAttribute('aria-pressed', 'false');
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('no deduce nombres del usuario ni de nombreWallet cuando faltan nombres canónicos', async () => {
+    renderWalletAt('saldo', path => path === '/api/wallets/mi-wallet'
+      ? Promise.resolve({ success: true, data: { idWallet: 2, idPersona: 3, nombreWallet: 'Juana Pérez Gómez', estado: 'ACTIVA' } }) : apiRoutedGet(path));
+    expect(await screen.findByRole('region', { name: 'Mi Wallet' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Hola' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Pérez|Gómez|qa.usuario/ })).not.toBeInTheDocument();
   });
 
   // Nota: las 4 acciones principales (franja verde) viven en

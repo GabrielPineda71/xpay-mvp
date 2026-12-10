@@ -97,7 +97,8 @@ public sealed class LibranzaAnticipoMultipleTests
         await using var ctx = NuevoContexto(cs);
         var svc = new LibranzaAnticipoService(ctx, NullLogger<LibranzaAnticipoService>.Instance,
             new Xpay.Api.Common.ControlOperacionesFinancieras(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), Xpay.Api.Tests.Common.AmbienteXpayTests.Ambiente("QA")));
-        var req = new SolicitarAnticipoRequest { ValorSolicitado = valor, FechaSimulada = FechaSimulada };
+        var req = new SolicitarAnticipoRequest { ValorSolicitado = valor, FechaSimulada = FechaSimulada,
+            AutorizaDescuentoNomina = true, VersionAutorizacionDescuento = Xpay.Api.Common.AutorizacionDescuentoNomina.Version };
         var autenticacion = await PruebaPinTransaccional.AutenticarAsync(ctx, s.IdUsuario, Pin);
         Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
         var r = await svc.SolicitarAnticipoAsync(s.IdUsuario, req, Guid.NewGuid(), autenticacion.Prueba!);

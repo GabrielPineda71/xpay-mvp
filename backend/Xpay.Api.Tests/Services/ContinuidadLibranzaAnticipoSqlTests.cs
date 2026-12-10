@@ -32,6 +32,73 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
     private const string Pin = "258013", Clave = "Nomina-Sintetica-QA-2026!", Fecha = "2026-11-24";
     private const decimal Valor = 100_000m;
 
+    [Theory]
+    [InlineData(false, AutorizacionDescuentoNomina.Version)]
+    [InlineData(true, null)]
+    [InlineData(true, "ANTICIPO_DESCUENTO_ANTERIOR")]
+    public async Task Sin_autorizacion_actual_no_crea_reserva_anticipo_saldo_ledger_ni_evidencia(bool autoriza, string? version)
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearAsync();
+        await using (var db = f.Abrir())
+            await Assert.ThrowsAsync<InvalidOperationException>(() => f.SolicitarAsync(db, Guid.NewGuid(), autoriza: autoriza, version: version));
+        await f.EfectosAsync(0, 1000m);
+    }
+
+    [Fact]
+    public async Task La_evidencia_vigente_se_registra_una_vez_con_el_anticipo_y_no_se_duplica_en_replay_o_GET()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearAsync(); var key = Guid.NewGuid(); AnticipoResponse original;
+        await using (var db = f.Abrir()) original = (await f.SolicitarAsync(db, key)).Data;
+        await using (var db = f.Abrir())
+        {
+            var evidencia = await db.Auditorias.AsNoTracking().SingleAsync(a => a.IdUsuario == f.Usuario && a.Accion == "ANTICIPO_AUTORIZACION_DESCUENTO");
+            Assert.Equal("LIBRANZA", evidencia.Modulo); Assert.Equal("libranza_anticipos", evidencia.Entidad);
+            Assert.Equal(original.IdAnticipo.ToString(), evidencia.IdEntidad); Assert.Equal("EXITOSO", evidencia.Resultado);
+            Assert.NotNull(evidencia.IdPersona); Assert.Null(evidencia.ValorAnterior);
+            using var json = JsonDocument.Parse(evidencia.ValorNuevo!); var e = json.RootElement;
+            Assert.Equal(AutorizacionDescuentoNomina.Version, e.GetProperty("version").GetString());
+            Assert.Equal(AutorizacionDescuentoNomina.Texto, e.GetProperty("texto").GetString());
+            Assert.Equal(AutorizacionDescuentoNomina.Sha256, e.GetProperty("sha256").GetString());
+            Assert.True(e.GetProperty("aceptada").GetBoolean()); Assert.Equal(key, e.GetProperty("idempotencyKey").GetGuid());
+            Assert.Equal(original.IdAnticipo, e.GetProperty("idAnticipo").GetInt64());
+            Assert.Equal(f.Convenio, e.GetProperty("idConvenio").GetInt64()); Assert.Equal(f.Empleado, e.GetProperty("idEmpleado").GetInt64());
+            Assert.Equal(original.ValorSolicitado, e.GetProperty("valorSolicitado").GetDecimal());
+            Assert.Equal(original.ValorComision, e.GetProperty("valorComision").GetDecimal());
+            Assert.Equal(original.ValorIva, e.GetProperty("valorIva").GetDecimal());
+            Assert.Equal(original.ValorTotalACobrar, e.GetProperty("valorTotalACobrar").GetDecimal());
+            Assert.Equal(original.FechaPagoProgramada, e.GetProperty("fechaPagoProgramada").GetString());
+            Assert.InRange(e.GetProperty("fechaAceptacionUtc").GetDateTime(), evidencia.FechaEvento.AddSeconds(-1), evidencia.FechaEvento.AddSeconds(1));
+            Assert.DoesNotContain(e.EnumerateObject(), p => p.Name.Equals("pin", StringComparison.OrdinalIgnoreCase));
+            Assert.DoesNotContain(Clave, evidencia.ValorNuevo!);
+            var replay = await f.SolicitarAsync(db, key, autoriza: false, version: null);
+            Assert.True(replay.Replayed); Igual(original, replay.Data);
+            Igual(original, (await f.Servicio(db).ObtenerIntentoPropioAsync(f.Usuario, key))!);
+        }
+        await f.EfectosAsync(1, 1000m + Valor);
+    }
+
+    [Fact]
+    public async Task Recibo_historico_sin_evidencia_de_check_se_recupera_sin_fabricar_una_aceptacion_retroactiva()
+    {
+        if (!BrebContinuidadFixture.Conexion(out var cs)) return;
+        await using var f = new Fixture(cs); await f.CrearAsync(); var key = Guid.NewGuid(); AnticipoResponse original;
+        await using (var db = f.Abrir()) original = (await f.SolicitarAsync(db, key)).Data;
+        await using (var db = f.Abrir())
+        {
+            // Solo esta fila sintética: representa un recibo anterior a la función.
+            Assert.Equal(1, await db.Auditorias.Where(a => a.IdUsuario == f.Usuario && a.Accion == "ANTICIPO_AUTORIZACION_DESCUENTO").ExecuteDeleteAsync());
+        }
+        await using (var db = f.Abrir())
+        {
+            var replay = await f.SolicitarAsync(db, key, autoriza: false, version: null);
+            Assert.True(replay.Replayed); Igual(original, replay.Data);
+            Igual(original, (await f.Servicio(db).ObtenerIntentoPropioAsync(f.Usuario, key))!);
+        }
+        await f.EfectosAsync(1, 1000m + Valor, autorizacionesEsperadas: 0);
+    }
+
     [Fact]
     public async Task Respuesta_perdida_replay_y_GET_conservan_original_tras_otro_anticipo_y_cambio_estado()
     {
@@ -160,7 +227,8 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
     {
         if (!BrebContinuidadFixture.Conexion(out var cs)) return;
         await using var f = new Fixture(cs); await f.CrearAsync(); await using var db = f.Abrir();
-        var req = new SolicitarAnticipoRequest { ValorSolicitado = Valor, FechaSimulada = Fecha, Pin = Pin };
+        var req = new SolicitarAnticipoRequest { ValorSolicitado = Valor, FechaSimulada = Fecha, Pin = Pin,
+            AutorizaDescuentoNomina = true, VersionAutorizacionDescuento = AutorizacionDescuentoNomina.Version };
         var api = f.Controller(db, Guid.NewGuid());
         api.HttpContext.RequestServices = new ServiceCollection().AddSingleton(db).AddSingleton(new PinTransaccionalService(db)).BuildServiceProvider();
         var action = new ActionContext(api.HttpContext, new RouteData(), new ActionDescriptor(), new ModelStateDictionary());
@@ -223,9 +291,11 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
         public LibranzaClienteController Controller(XpayDbContext db, Guid key)
         { var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("idUsuario", Usuario.ToString()) }, "synthetic")) };
             http.Request.Headers["Idempotency-Key"] = key.ToString(); return new(Servicio(db), NullLogger<LibranzaClienteController>.Instance, AmbienteXpayTests.Ambiente("QA")) { ControllerContext = new() { HttpContext = http } }; }
-        public async Task<IdempotentOperationResult<AnticipoResponse>> SolicitarAsync(XpayDbContext db, Guid key, decimal valor = Valor, string? fecha = Fecha)
+        public async Task<IdempotentOperationResult<AnticipoResponse>> SolicitarAsync(XpayDbContext db, Guid key, decimal valor = Valor, string? fecha = Fecha,
+            bool autoriza = true, string? version = AutorizacionDescuentoNomina.Version)
         { var r = await PruebaPinTransaccional.AutenticarAsync(db, Usuario, Pin); Assert.Equal(ResultadoPin.Correcto, r.Verificacion.Resultado);
-            return await Servicio(db).SolicitarAnticipoAsync(Usuario, new() { ValorSolicitado = valor, FechaSimulada = fecha }, key, r.Prueba!); }
+            return await Servicio(db).SolicitarAnticipoAsync(Usuario, new() { ValorSolicitado = valor, FechaSimulada = fecha,
+                AutorizaDescuentoNomina = autoriza, VersionAutorizacionDescuento = version }, key, r.Prueba!); }
         public async Task ReservarBrebAsync(XpayDbContext db) =>
             _ = await cuenta.Servicio(db, new BrebContinuidadPaymentFake()).SolicitarRetiroRealAsync(cuenta.Persona, Usuario, 100m, Guid.NewGuid());
         public async Task CrearAsync()
@@ -245,19 +315,23 @@ public sealed class ContinuidadLibranzaAnticipoSqlTests
             db.LibranzaEmpleadoCortesPago.Add(new() { IdEmpleado = Empleado, NumeroCorte = 1, DiaPago = 30, ValorPagoProgramado = 1_000_000m, Estado = "ACTIVO", CreatedAt = now });
             db.LibranzaEmpleadoUsuarios.Add(new() { IdEmpleado = Empleado, IdUsuario = Usuario, IdWallet = Wallet, Estado = "ACTIVO", CreatedAt = now }); await db.SaveChangesAsync();
         }
-        public async Task EfectosAsync(int cantidad, decimal saldo, decimal retenido = 0, bool verificarLedger = true)
+        public async Task EfectosAsync(int cantidad, decimal saldo, decimal retenido = 0, bool verificarLedger = true, int? autorizacionesEsperadas = null)
         {
             await using var db = Abrir(); var s = await db.WalletSaldos.AsNoTracking().SingleAsync(s => s.IdWallet == Wallet);
             Assert.Equal(saldo, s.SaldoDisponible); Assert.Equal(retenido, s.SaldoRetenido);
             Assert.Equal(cantidad, await db.LibranzaAnticipos.CountAsync(a => a.IdUsuario == Usuario));
             Assert.Equal(cantidad, await db.WalletMovimientos.CountAsync(m => m.IdWallet == Wallet && m.TipoMovimiento == "ANTICIPO_NOMINA"));
             Assert.Equal(cantidad, await db.WalletIdempotencias.CountAsync(i => i.IdUsuario == Usuario && i.Endpoint == IdempotencyEndpoints.LibranzaAnticipoDesembolso));
+            Assert.Equal(autorizacionesEsperadas ?? cantidad,
+                await db.Auditorias.CountAsync(a => a.IdUsuario == Usuario && a.Accion == "ANTICIPO_AUTORIZACION_DESCUENTO"));
             if (verificarLedger) { var ids = await db.LedgerTransacciones.Where(t => t.CreadoPor == Usuario && t.TipoTransaccion == "LIBRANZA_ANTICIPO_DESEMBOLSO").Select(t => t.IdTransaccionLedger).ToArrayAsync();
                 var m = await db.LedgerMovimientos.Where(m => ids.Contains(m.IdTransaccionLedger)).ToListAsync(); Assert.Equal(Valor * cantidad, m.Where(m => m.Naturaleza == "D").Sum(m => m.Valor)); Assert.Equal(Valor * cantidad, m.Where(m => m.Naturaleza == "C").Sum(m => m.Valor)); }
         }
         public async ValueTask DisposeAsync()
         {
-            await using (var db = Abrir()) { if (Usuario > 0) await db.PinesTransaccionales.Where(p => p.IdUsuario == Usuario).ExecuteDeleteAsync();
+            await using (var db = Abrir()) { if (Usuario > 0) {
+                    await db.Auditorias.Where(a => a.IdUsuario == Usuario).ExecuteDeleteAsync();
+                    await db.PinesTransaccionales.Where(p => p.IdUsuario == Usuario).ExecuteDeleteAsync(); }
                 if (convenio > 0) {
                     SyntheticInboundClaimCleanup.ExigirLocal(db);
                     var idsLote = await db.LibranzaLotesRecaudo.Where(l => l.IdConvenio == convenio).Select(l => l.IdLote).ToListAsync();

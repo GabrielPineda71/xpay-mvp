@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { get, post, HttpUncertainError } from '../../api/client.ts';
 import { fmtDate, fmtMoney } from '../../utils.ts';
+import { ShareQrButton } from './ShareQrButton.tsx';
 import './wallet-recarga-breb.css';
 
 interface RecargaBreb {
@@ -106,10 +107,8 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       {qrSrc && (
         <div className="wallet-recharge-qr">
           <img src={qrSrc} alt="QR Bre-B para recargar mi Wallet desde mi banco" width={384} height={384} />
-          <a className="wallet-receive-download-btn" href={qrSrc} download="xpay-recarga-breb.png">
-            Descargar QR PNG
-          </a>
-          <p>Si tu banco permite cargar imágenes, puedes usar el QR descargado desde este mismo celular.</p>
+          <ShareQrButton imageSrc={qrSrc} fileName="xpay-recarga-breb.png"
+            title="Mi QR XPAY para recargar desde mi banco" disabled={cargando || generando} />
         </div>
       )}
       {recarga?.qrCodeData && !qrSrc && !qrError && <p role="status">Preparando el QR…</p>}

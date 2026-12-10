@@ -53,6 +53,8 @@ interface MiCupo {
   anticiposActivos: AnticipoResponse[];
   historialAnticipos: AnticipoResponse[];
   puedeSolicitarAnticipo?: boolean;
+  versionAutorizacionDescuento?: string;
+  textoAutorizacionDescuento?: string;
   motivoBloqueo?: string | null;
   anticiposPendientesAnteriores?: AnticipoResponse[];
 }
@@ -81,6 +83,7 @@ export function MiWalletLibranzaPage() {
   const [valor, setValor]             = useState('');
   const [solicitando, setSolicitando] = useState(false);
   const [pin, setPin]                 = useState('');
+  const [autorizaDescuento, setAutorizaDescuento] = useState(false);
   const enCursoRef = useRef(false);
   const [solicErr, setSolicErr]       = useState<string | null>(null);
   const [solicOk, setSolicOk]         = useState<AnticipoResponse | null>(null);
@@ -94,6 +97,7 @@ export function MiWalletLibranzaPage() {
   const [continuidadError, setContinuidadError] = useState('');
   const [consultando, setConsultando] = useState(false);
   const [consultaError, setConsultaError] = useState('');
+  const autorizacionDisponible = !!cupo?.versionAutorizacionDescuento && !!cupo?.textoAutorizacionDescuento;
   const anterioresPendientes = cupo?.anticiposPendientesAnteriores ?? [];
   const bloqueoNuevo = cupo?.puedeSolicitarAnticipo === false || anterioresPendientes.length > 0;
   const mensajeBloqueo = cupo?.motivoBloqueo || (anterioresPendientes.length > 0
@@ -102,6 +106,8 @@ export function MiWalletLibranzaPage() {
       ? 'No tienes cupo disponible para solicitar otro anticipo en este corte.'
       : 'No puedes solicitar un nuevo anticipo en este momento.');
   const disponibleOperable = bloqueoNuevo ? 0 : cupo?.corteVigente?.cupoDisponible ?? 0;
+  const solicitudHabilitada = listo && !solicitando && !consultando && esPinValido(pin)
+    && autorizacionDisponible && autorizaDescuento && !(bloqueoNuevo && !pendiente);
   const historialCompleto = cupo ? [...new Map([
     ...cupo.anticiposActivos, ...cupo.historialAnticipos, ...anterioresPendientes,
   ].map(a => [a.idAnticipo, a] as const)).values()] : [];
@@ -123,6 +129,7 @@ export function MiWalletLibranzaPage() {
   }, []);
 
   useEffect(() => { loadCupo(); }, []);
+  useEffect(() => { setAutorizaDescuento(false); }, [valor, fecha, cupo?.versionAutorizacionDescuento, cupo?.corteVigente?.fechaPago]);
 
   async function loadCupo(f?: string) {
     setLoading(true); setError(null);
@@ -140,6 +147,8 @@ export function MiWalletLibranzaPage() {
     if (enCursoRef.current || !listo) return;
     const v = Number(valor);
     if (!Number.isFinite(v) || v <= 0) { setSolicErr('Ingresa un valor numérico.'); return; }
+    if (!autorizacionDisponible) { setSolicErr('Actualiza tu cupo para consultar la autorización de descuento vigente.'); return; }
+    if (!autorizaDescuento) { setSolicErr('Debes autorizar el descuento de este anticipo antes de continuar.'); return; }
     if (!esPinValido(pin)) { setSolicErr(MENSAJE_FORMATO_PIN); return; }
     const fechaNormalizada = fecha.trim() || null;
     let intento: IntentoFinanciero | null = null;
@@ -159,7 +168,8 @@ export function MiWalletLibranzaPage() {
         throw new Error(`El valor supera tu cupo disponible (${fmt(disponibleOperable)}).`);
       }
       const r = await post<ApiOk<AnticipoResponse>>(ANTICIPO_RUTA,
-        { valorSolicitado: v, ...(fechaNormalizada ? { fechaSimulada: fechaNormalizada } : {}), pin },
+        { valorSolicitado: v, ...(fechaNormalizada ? { fechaSimulada: fechaNormalizada } : {}), pin,
+          autorizaDescuentoNomina: true, versionAutorizacionDescuento: cupo!.versionAutorizacionDescuento },
         cabecerasFinancieras(actorRef.current, intento.intencion));
       if (!r.success || !Number.isSafeInteger(r.data?.idAnticipo) || r.data.idAnticipo <= 0 || r.data.valorSolicitado !== intento.intencion.importe)
         throw new Error('No pudimos confirmar el anticipo. Consulta la operación pendiente antes de repetirla.');
@@ -175,7 +185,7 @@ export function MiWalletLibranzaPage() {
         try { finalizarIntencion(actorRef.current, intento.intencion); setPendiente(null); } catch { /* conservar */ }
       }
       setSolicErr(err instanceof Error ? err.message : 'No pudimos confirmar el anticipo. Consulta su estado antes de repetirlo.');
-    } finally { enCursoRef.current = false; setSolicitando(false); setPin(''); }
+    } finally { enCursoRef.current = false; setSolicitando(false); setPin(''); setAutorizaDescuento(false); }
   }
 
   async function recuperarAnticipo() {
@@ -354,8 +364,16 @@ export function MiWalletLibranzaPage() {
                             style={{ padding: '0.35rem 0.6rem', border: '1px solid #93c5fd', borderRadius: '0.375rem', fontSize: '0.9rem', width: '140px' }}
                           />
                         </div>
-                        <button type="submit" disabled={!listo || solicitando || consultando || !esPinValido(pin) || (bloqueoNuevo && !pendiente)}
-                          style={{ padding: '0.4rem 1rem', background: '#1e40af', color: '#fff', border: 'none', borderRadius: '0.375rem', cursor: 'pointer', fontWeight: 600, opacity: solicitando ? 0.7 : 1 }}>
+                        <div style={{ flexBasis: '100%', marginTop: '0.4rem' }}>
+                          {autorizacionDisponible ? <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', fontSize: '0.9rem', lineHeight: 1.5 }}>
+                            <input type="checkbox" checked={autorizaDescuento}
+                              disabled={solicitando || consultando || (bloqueoNuevo && !pendiente)}
+                              onChange={e => setAutorizaDescuento(e.target.checked)} style={{ marginTop: '0.3rem', flexShrink: 0 }} />
+                            <span>{cupo.textoAutorizacionDescuento}</span>
+                          </label> : <p role="status">Actualiza tu cupo para consultar la autorización de descuento vigente.</p>}
+                        </div>
+                        <button type="submit" disabled={!solicitudHabilitada}
+                          style={{ padding: '0.4rem 1rem', background: '#1e40af', color: '#fff', border: 'none', borderRadius: '0.375rem', cursor: solicitudHabilitada ? 'pointer' : 'not-allowed', fontWeight: 600, opacity: solicitudHabilitada ? 1 : 0.5 }}>
                           {solicitando ? 'Solicitando...' : bloqueoNuevo && pendiente ? 'Reintentar anticipo pendiente' : 'Solicitar anticipo'}
                         </button>
                       </form>

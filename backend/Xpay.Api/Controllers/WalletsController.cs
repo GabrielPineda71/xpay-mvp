@@ -84,6 +84,7 @@ public class WalletsController : ControllerBase
                     idWallet     = wallet.IdWallet,
                     idPersona    = wallet.IdPersona,
                     nombreWallet = wallet.NombreWallet,
+                    nombres      = await _walletService.ObtenerNombresPersonaAsync(idPersona),
                     estado       = wallet.Estado
                 }
             });

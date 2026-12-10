@@ -25,6 +25,7 @@ vi.mock('qrcode', () => ({ default: { toDataURL: mockToDataURL } }));
 vi.mock('html5-qrcode', () => ({ Html5Qrcode: class {} }));
 
 const ENDPOINT = '/api/wallets/mi-wallet/recarga-breb';
+const QR_IMAGE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL9sAAAAASUVORK5CYII=';
 const QR = {
   idRecargaQr: 9,
   referencia: 'W1234567890123456',
@@ -51,19 +52,20 @@ async function abrirDesdeSaldo() {
 beforeEach(() => {
   mockGet.mockReset().mockImplementation(routedGet);
   mockPost.mockReset();
-  mockToDataURL.mockReset().mockResolvedValue('data:image/png;base64,cXItcHJ1ZWJh');
+  mockToDataURL.mockReset().mockResolvedValue(QR_IMAGE);
 });
 
 describe('Recarga Bre-B desde Mi Wallet', () => {
-  it('abre desde el saldo y genera un QR descargable sin pedir ni enviar un monto', async () => {
+  it('abre desde el saldo y genera un QR compartible sin pedir ni enviar un monto', async () => {
     mockPost.mockResolvedValue({ success: true, data: QR });
     await abrirDesdeSaldo();
     await userEvent.click(await screen.findByRole('button', { name: 'Generar mi QR de recarga' }));
 
-    expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toHaveAttribute('src', 'data:image/png;base64,cXItcHJ1ZWJh');
+    expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toHaveAttribute('src', QR_IMAGE);
     expect(mockPost).toHaveBeenCalledExactlyOnceWith(ENDPOINT, {}, undefined, 45_000);
     expect(mockToDataURL).toHaveBeenCalledWith(QR.qrCodeData, expect.any(Object));
-    expect(screen.getByRole('link', { name: 'Descargar QR PNG' })).toHaveAttribute('download', 'xpay-recarga-breb.png');
+    expect(screen.getByRole('button', { name: 'Enviar a WhatsApp' })).toBeEnabled();
+    expect(screen.queryByRole('link', { name: 'Descargar QR PNG' })).not.toBeInTheDocument();
     expect(screen.queryByRole('spinbutton')).not.toBeInTheDocument();
     expect(screen.getByText(/indica el valor que deseas recargar/)).toBeInTheDocument();
     expect(screen.getByText(/cuando el banco lo confirme/)).toBeInTheDocument();

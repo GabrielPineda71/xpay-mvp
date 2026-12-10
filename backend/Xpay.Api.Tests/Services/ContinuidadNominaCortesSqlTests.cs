@@ -163,7 +163,8 @@ public sealed class ContinuidadNominaCortesSqlTests
         await using var pagador = f.Abrir(guard); var pago = PagarLegacyAsync(f, pagador);
         await guard.Llego.Task.WaitAsync(TimeSpan.FromSeconds(20));
         var nuevo = f.Servicio(cliente).SolicitarAnticipoAsync(f.Usuario,
-            new() { ValorSolicitado = 100_000m, FechaSimulada = Actual }, Guid.NewGuid(), pin.Prueba!);
+            new() { ValorSolicitado = 100_000m, FechaSimulada = Actual, AutorizaDescuentoNomina = true,
+                VersionAutorizacionDescuento = AutorizacionDescuentoNomina.Version }, Guid.NewGuid(), pin.Prueba!);
         // El SUM del cupo también puede esperar la fila anterior según el plan
         // SQL. No se retiene el commit esperando una consulta posterior que
         // legítimamente aún no puede ejecutarse.

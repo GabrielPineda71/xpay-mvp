@@ -25,9 +25,6 @@ function IconQr(p: IconProps) {
 function IconGrid(p: IconProps) {
   return <Svg {...p}><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1.2" /><rect x="13" y="3.5" width="7.5" height="7.5" rx="1.2" /><rect x="3.5" y="13" width="7.5" height="7.5" rx="1.2" /><rect x="13" y="13" width="7.5" height="7.5" rx="1.2" /></Svg>;
 }
-function IconUser(p: IconProps) {
-  return <Svg {...p}><circle cx="12" cy="8.5" r="3.5" /><path d="M4.5 20c1-3.8 4-5.8 7.5-5.8s6.5 2 7.5 5.8" /></Svg>;
-}
 
 export type WalletNavItem = 'home' | 'movements' | 'qr' | 'products' | 'profile';
 
@@ -43,7 +40,6 @@ const NAV_ITEMS: NavDef[] = [
   { key: 'movements', label: 'Movimientos', icon: IconHistory },
   { key: 'qr', label: 'QR', icon: IconQr, elevated: true },
   { key: 'products', label: 'Productos', icon: IconGrid },
-  { key: 'profile', label: 'Perfil', icon: IconUser },
 ];
 
 interface BottomNavProps {
@@ -58,7 +54,7 @@ interface BottomNavProps {
 export function BottomNav({ activeItem, onNavigate, soloPreparacion = false }: BottomNavProps) {
   return (
     <nav className="wallet-bottom-nav" aria-label="Navegación principal">
-      {NAV_ITEMS.filter(item => !soloPreparacion || item.key === 'home' || item.key === 'profile').map(item => {
+      {NAV_ITEMS.filter(item => !soloPreparacion || item.key === 'home').map(item => {
         const Icon = item.icon;
         const active = activeItem === item.key;
         return (

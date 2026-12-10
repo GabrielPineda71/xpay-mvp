@@ -127,13 +127,16 @@ describe('WalletPrimerIngreso — PIN sin llave obligatoria', () => {
     expect(mockGet).not.toHaveBeenCalledWith('/api/breb/mi-llave'); expect(mockGet).not.toHaveBeenCalledWith('/api/breb/mis-retiros');
     expect(mockPost).not.toHaveBeenCalled();
   });
-  it('durante la preparación oculta acciones monetarias y QR y conserva Perfil y salir', async () => {
+  it('durante la preparación oculta acciones monetarias y conserva el acceso directo a Perfil', async () => {
     const user = userEvent.setup(); mostrar(false, true); await screen.findByLabelText('Contraseña de ingreso');
     expect(screen.queryByRole('group', { name: 'Acciones principales' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'QR' })).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Perfil' })); await user.click(screen.getByRole('button', { name: 'Mi perfil' }));
-    expect(onProfile).toHaveBeenCalledOnce(); await user.click(screen.getByRole('button', { name: 'Abrir perfil' }));
-    await user.click(screen.getByRole('button', { name: 'Cerrar sesión' })); expect(onLogout).toHaveBeenCalledOnce(); expect(onAction).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Perfil' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Abrir perfil' }));
+    expect(onProfile).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cerrar sesión' })).not.toBeInTheDocument();
+    expect(onAction).not.toHaveBeenCalled();
   });
   it('Perfil sigue disponible con PIN pendiente', async () => {
     mostrar(false, true, true); expect(await screen.findByText('PERFIL_LISTO')).toBeInTheDocument();
