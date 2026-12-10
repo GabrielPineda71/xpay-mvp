@@ -38,6 +38,18 @@ async function autorizar() {
 }
 
 describe('Solicitud de cupo explícita', () => {
+  it.each([null, RECIBIDA])('un cupo existente bloquea crear o evaluar aunque disponibilidad sea positiva (%j)', async solicitud => {
+    actual = solicitud;
+    render(<MemoryRouter><SolicitarCupoPanel actor="11:22" cupoExistente /></MemoryRouter>);
+    await screen.findByRole('button', { name: 'Actualizar estado' });
+    expect(screen.queryByRole('button', { name: 'Solicitar mi cupo' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Aceptar y consultar' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continuar mi solicitud' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
   it('al entrar solo lee disponibilidad y solicitud, sin crear ni consultar', async () => {
     renderPanel();
     expect(await screen.findByRole('button', { name: 'Solicitar mi cupo' })).toBeEnabled();

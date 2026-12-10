@@ -251,7 +251,8 @@ public sealed class LibranzaAutorizacionAnticipoSqlTests
         var autenticacion = await PruebaPinTransaccional.AutenticarAsync(db, c.Usuario, "648291");
         Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => anticipo.SolicitarAnticipoAsync(c.Usuario,
-            new() { ValorSolicitado = 100_000m }, Guid.NewGuid(), autenticacion.Prueba!));
+            new() { ValorSolicitado = 100_000m, AutorizaDescuentoNomina = true,
+                VersionAutorizacionDescuento = AutorizacionDescuentoNomina.Version }, Guid.NewGuid(), autenticacion.Prueba!));
         Assert.Equal(foto, await FotoAsync(db));
         Assert.False(await db.WalletIdempotencias.AnyAsync(i => i.IdUsuario == c.Usuario));
     }
@@ -272,7 +273,8 @@ public sealed class LibranzaAutorizacionAnticipoSqlTests
         var autenticacion = await PruebaPinTransaccional.AutenticarAsync(db, c.Usuario, "648291");
         Assert.Equal(ResultadoPin.Correcto, autenticacion.Verificacion.Resultado);
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => anticipo.SolicitarAnticipoAsync(c.Usuario,
-            new() { ValorSolicitado = valor, FechaSimulada = "2026-11-24" }, Guid.NewGuid(), autenticacion.Prueba!));
+            new() { ValorSolicitado = valor, FechaSimulada = "2026-11-24", AutorizaDescuentoNomina = true,
+                VersionAutorizacionDescuento = AutorizacionDescuentoNomina.Version }, Guid.NewGuid(), autenticacion.Prueba!));
         Assert.Contains(mensaje, ex.Message); Assert.Equal(foto, await FotoAsync(db));
     }
 
@@ -407,6 +409,7 @@ public sealed class LibranzaAutorizacionAnticipoSqlTests
         public async ValueTask DisposeAsync()
         {
             await using var db = Contexto(cs);
+            await db.Auditorias.Where(a => a.IdUsuario != null && _usuarios.Contains(a.IdUsuario.Value)).ExecuteDeleteAsync();
             await db.LibranzaAutorizacionesAnticipo.Where(a => _usuarios.Contains(a.IdUsuario)).ExecuteDeleteAsync();
             await db.WalletIdempotencias.Where(a => _usuarios.Contains(a.IdUsuario)).ExecuteDeleteAsync();
             await db.LibranzaEmpleadoUsuarios.Where(v => _empleados.Contains(v.IdEmpleado)).ExecuteDeleteAsync();

@@ -241,8 +241,11 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
     // ── Mi cupo (vista usuario) ────────────────────────────────────────
     public async Task<MiCupoOrdinarioDto?> GetMiCupoAsync(long idUsuario)
     {
-        var cupo = await db.CarteraCuposOrdinarios
-            .FirstOrDefaultAsync(x => x.IdUsuario == idUsuario && x.Estado == "ACTIVO");
+        // uq_cart_cupo_usuario identifica el registro canónico del titular.
+        // Un cupo suspendido/cerrado también existe: no debe presentarse como
+        // ausencia ni habilitar una nueva originación desde la interfaz.
+        var cupo = await db.CarteraCuposOrdinarios.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.IdUsuario == idUsuario);
         if (cupo is null) return null;
         return new MiCupoOrdinarioDto(
             cupo.IdCupo,
@@ -1415,6 +1418,14 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
                 await tx.CommitAsync();
                 return respuestaReplay;
             }
+
+            // El replay anterior sigue recuperando el resultado original.
+            // Sólo una intención NUEVA se rechaza si ya existe un cupo, en
+            // cualquier estado. El lock es el mismo de la materialización y
+            // asignación, para no basarse en una ausencia leída en carrera.
+            ValidarResultadoLockSolicitudCupo(await AppLockHelper.AdquirirAsync(db, $"XPAY:CARTERA_CUPO:{idUsuario}"));
+            if (await db.CarteraCuposOrdinarios.AsNoTracking().AnyAsync(c => c.IdUsuario == idUsuario))
+                throw new InvalidOperationException("Ya tienes un cupo ordinario registrado. Consulta su estado.");
 
             // ── Resolución de usuario y persona ────────────────────────────
             var usuario = await db.Usuarios

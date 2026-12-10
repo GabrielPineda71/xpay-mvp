@@ -6,7 +6,7 @@ import type { AuthUser } from '../auth/AuthContext.tsx';
 import { Layout } from '../components/Layout.tsx';
 import { UserWalletPage } from './UserWalletPage.tsx';
 
-// Integración offline del Layout, proveedor, campana y ambas listas reales.
+// Integración offline del Layout, proveedor, campana e historial de movimientos.
 // Todos los actores/nombres son ficticios. No hay red ni operaciones de dinero.
 const state = vi.hoisted(() => ({ user: null as AuthUser | null, listeners: new Set<() => void>() }));
 const mockGet = vi.fn();
@@ -132,6 +132,7 @@ describe('Nombre de la persona en movimientos', () => {
       mov(1, { tipoMovimiento: 'TRANSFERENCIA_ENTRADA', referenciaId: 45, nombreContraparte: '' }),
     ]));
     const { container } = harness(tab);
+    if (tab === 'saldo') await userEvent.click(await screen.findByRole('button', { name: 'Ver movimientos' }));
     expect(await screen.findByText('Env. a Persona Ficticia Laurel')).toBeInTheDocument();
     expect(screen.getByText('Rec de Persona Ficticia Cedro')).toBeInTheDocument();
     expect(screen.getByText('Enviado a Wallet #3')).toBeInTheDocument();
@@ -160,6 +161,7 @@ describe('Nombre de la persona en movimientos', () => {
       mov(1, { referenciaId: 46, nombreContraparte: 123 as unknown as string }),
     ]));
     harness(tab);
+    if (tab === 'saldo') await userEvent.click(await screen.findByRole('button', { name: 'Ver movimientos' }));
     expect(await screen.findByText('Otra transferencia conservada')).toBeInTheDocument();
     for (const texto of ['Referencia cero conservada', 'Referencia negativa conservada', 'Referencia ausente conservada',
       'Pago a Comercio Demo XPAY QA', 'Retiro Bre-B conservado', 'Recarga conservada', 'Enviado a Wallet #46']) {
@@ -172,6 +174,7 @@ describe('Nombre de la persona en movimientos', () => {
     const nombre = 'Persona Ficticia <img src=x onerror="alert(1)"> & ' + 'ApellidoFicticio'.repeat(25);
     cuentas.set(101, cuenta(21, [mov(1, { nombreContraparte: nombre })]));
     const { container } = harness(tab);
+    if (tab === 'saldo') await userEvent.click(await screen.findByRole('button', { name: 'Ver movimientos' }));
     const descripcion = await screen.findByText(`Env. a ${nombre}`);
     expect(descripcion.textContent).toBe(`Env. a ${nombre}`);
     expect(descripcion.querySelector('img')).toBeNull();
@@ -184,7 +187,7 @@ describe('Nombre de la persona en movimientos', () => {
     seedCursor(21);
     const recibido = mov(1, { tipoMovimiento: 'TRANSFERENCIA_ENTRADA', naturaleza: 'C', nombreContraparte: 'Persona Ficticia Inicial' });
     cuentas.set(101, cuenta(21, [recibido]));
-    const first = harness();
+    const first = harness('movimientos');
     await screen.findByText('Rec de Persona Ficticia Inicial');
     await usuario.click(screen.getByRole('button', { name: 'Notificaciones' }));
     expect(panel().getByText('Persona Ficticia Inicial', { selector: 'strong' })).toBeInTheDocument();
@@ -202,7 +205,7 @@ describe('Nombre de la persona en movimientos', () => {
 
     first.unmount();
     cuentas.set(101, cuenta(21, [{ ...recibido, nombreContraparte: null }]));
-    harness();
+    harness('movimientos');
     await screen.findByText('Recibido de Wallet #41');
     await usuario.click(screen.getByRole('button', { name: 'Notificaciones' }));
     expect(panel().getByText('Wallet #41', { selector: 'strong' })).toBeInTheDocument();
@@ -216,7 +219,7 @@ describe('Nombre de la persona en movimientos', () => {
     seedCursor(21); seedCursor(22);
     const recibido = mov(1, { tipoMovimiento: 'TRANSFERENCIA_ENTRADA', naturaleza: 'C', nombreContraparte: 'Persona Ficticia Anterior' });
     cuentas.set(101, cuenta(21, [recibido]));
-    const vista = harness();
+    const vista = harness('movimientos');
     await screen.findByText('Rec de Persona Ficticia Anterior');
     await usuario.click(screen.getByRole('button', { name: 'Notificaciones' }));
     expect(panel().getByText('Persona Ficticia Anterior', { selector: 'strong' })).toBeInTheDocument();
@@ -251,7 +254,7 @@ describe('Nombre de la persona en movimientos', () => {
     seedCursor(21);
     const tardia = deferred<CuentaResponse>();
     pendientes.set(101, tardia.promise);
-    const vista = harness();
+    const vista = harness('movimientos');
     await waitFor(() => expect(lecturasCuenta).toHaveLength(1));
     await act(async () => { await vista.router.navigate('/mi-wallet/otra'); });
     await act(async () => { tardia.resolve(response(cuenta(21, [mov(1, {

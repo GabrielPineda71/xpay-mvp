@@ -14,6 +14,7 @@ vi.mock('../auth/AuthContext.tsx', async () => ({ ...await vi.importActual('../a
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/mock;text,sintetico') } }));
 
 const AVANCE = '/api/cartera-ordinaria/confirmar-avance-wallet';
+const COMPRA_QR = '/api/cartera-ordinaria/pagar-qr-con-cupo';
 const EFECTIVO = '/api/comercio/wallet-recargas';
 const fetchSimulado = vi.fn();
 let cortar: boolean;
@@ -27,13 +28,16 @@ async function receptor(input: RequestInfo | URL, init?: RequestInit): Promise<R
   const url = new URL(String(input), 'https://qa-sintetico.invalid');
   const ruta = url.pathname; const metodo = init?.method ?? 'GET';
   if (metodo === 'GET') {
-    if (ruta.startsWith('/api/cartera-ordinaria/avances/intentos/') || ruta.startsWith(EFECTIVO + '/intentos/')) {
+    if (ruta.startsWith('/api/cartera-ordinaria/avances/intentos/') || ruta.startsWith('/api/cartera-ordinaria/qr/intentos/') || ruta.startsWith(EFECTIVO + '/intentos/')) {
       const key = ruta.substring(ruta.lastIndexOf('/') + 1);
       return consulta404 || !recibos.has(key) ? json({ message: 'No hay resultado final sintético.' }, 404) : json({ success: true, data: recibos.get(key) });
     }
     if (ruta === '/api/cartera-ordinaria/mi-cupo') return json({ idCupo: 1, idWallet: 2, cupoAprobado: 100000,
       cupoUsado: 0, cupoDisponible: 100000, estado: 'ACTIVO' });
     if (ruta === '/api/cartera-ordinaria/mis-creditos') return json([]);
+    if (ruta === '/api/qr/resolver') return json({ success: true, data: {
+      codigoQr: 'QR-SINTETICO', idComercio: 3, nombreComercio: 'Comercio sintético', idTienda: 4, nombreTienda: 'Sede sintética',
+    } });
     if (ruta.endsWith('/disponibilidad')) return json({ disponible: false, habilitado: false, requierePrimerApellido: false,
       estado: 'NO_DISPONIBLE', mensaje: 'No disponible en esta prueba.' });
     if (ruta.endsWith('/mi-solicitud-actual')) return json({ solicitud: null });
@@ -58,7 +62,7 @@ async function receptor(input: RequestInfo | URL, init?: RequestInit): Promise<R
       totalCuotas: body.plazoMeses, valorCuota: 100, valorTotalIntereses: 0, valorTotalAval: 0,
       valorTotalAdmin: 0, valorTotalIva: 0, valorTotalPagar: body.valorCapital, cuotas: [] });
   }
-  if (metodo === 'POST' && [AVANCE, EFECTIVO].includes(ruta)) {
+  if (metodo === 'POST' && [AVANCE, COMPRA_QR, EFECTIVO].includes(ruta)) {
     const body = JSON.parse(String(init?.body)); const key = new Headers(init?.headers).get('Idempotency-Key')!;
     operaciones.push({ ruta, key, body });
     expect(key).toMatch(/^[a-f0-9-]{36}$/i); expect(body.pin).toBe('258014');
@@ -67,13 +71,16 @@ async function receptor(input: RequestInfo | URL, init?: RequestInit): Promise<R
       efectos++;
       data = ruta === AVANCE ? { idUtilizacion: efectos, tipoUtilizacion: 'AVANCE_WALLET', valorCapital: body.valorCapital,
         estado: 'DESEMBOLSADO', fechaDesembolso: '2026-12-01T18:00:00Z', nuevoSaldoWallet: 105000, nuevoCupoDisponible: 95000, cuotas: [] }
+        : ruta === COMPRA_QR ? { idUtilizacion: efectos, idVentaQr: efectos, idTransaccionLedger: efectos,
+          valorCompra: body.valorCompra, nuevoCupoUsado: body.valorCompra, nuevoCupoDisponible: 100000 - Number(body.valorCompra),
+          estadoUtilizacion: 'DESEMBOLSADO', estadoVentaQr: 'CONTINGENCIA' }
         : { idRecarga: efectos, idTransaccionLedger: efectos, idWallet: 4, idUsuarioWallet: 8, valor: body.valor,
           saldoWalletAntes: null, saldoWalletDespues: null, idComercio: 3, idTienda: 3, idUsuarioCajero: actor.idUsuario,
           estado: 'APROBADA', fechaRecarga: '2026-12-01T18:00:00Z', comprobanteTexto: `Recarga sintética #${efectos}` };
       recibos.set(key, data);
     }
     if (cortar) { cortar = false; throw new TypeError('Respuesta perdida después del commit sintético.'); }
-    return ruta === AVANCE ? json(data) : json({ success: true, data });
+    return ruta === EFECTIVO ? json({ success: true, data }) : json(data);
   }
   throw new Error(`Transporte cerrado: ${metodo} ${ruta}`);
 }
@@ -155,12 +162,50 @@ describe('Continuidad ampliada QA sin proveedores', () => {
       expect(operaciones).toHaveLength(0); expect(efectos).toBe(0); }
     finally { guardar.mockRestore(); }
   });
-  it('compra QR con cupo sigue cerrada en la UI y no genera un checkout nuevo', async () => {
+  it('entrar desde QR y simular no compra; la confirmación exige consentimiento y PIN de seis dígitos', async () => {
+    mostrarAvance('/?origen=QR&qrCode=QR-SINTETICO&valor=5000');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Simular' })).toBeEnabled());
+    await screen.findByText('Comercio sintético');
+    expect(operaciones).toHaveLength(0);
+    expect(fetchSimulado.mock.calls.some(([u, init]) => String(u).endsWith(COMPRA_QR) && init?.method === 'POST')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Simular' }));
+    const confirmar = await screen.findByRole('button', { name: 'Confirmar compra con cupo' });
+    expect(confirmar).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(confirmar).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '25801' } });
+    expect(confirmar).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
+    expect(confirmar).toBeEnabled();
+    expect(operaciones).toHaveLength(0); expect(efectos).toBe(0); expect(journals()).toHaveLength(0);
+    expect(fetchSimulado.mock.calls.some(([u, init]) => String(u).endsWith(COMPRA_QR) && init?.method === 'POST')).toBe(false);
+  });
+  it('compra QR: corte y GET404 conservan la misma intención; sólo el reintento explícito reproduce el recibo', async () => {
     mostrarAvance('/?origen=QR&qrCode=QR-SINTETICO&valor=5000');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Simular' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Simular' }));
-    expect(await screen.findByRole('button', { name: 'Compra no disponible' })).toBeDisabled();
-    expect(operaciones).toHaveLength(0);
+    await screen.findByRole('button', { name: 'Confirmar compra con cupo' });
+    const confirmar = async () => {
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar compra con cupo' }));
+    };
+    await confirmar();
+    await screen.findByRole('button', { name: 'Consultar compra pendiente' });
+    await waitFor(() => expect(screen.getByLabelText(/PIN transaccional/)).toHaveValue(''));
+    expect(operaciones).toHaveLength(1); expect(efectos).toBe(1); const key = operaciones[0].key;
+    expect(operaciones[0].ruta).toBe(COMPRA_QR);
+    expect(operaciones[0].body).toEqual({ qrCode: 'QR-SINTETICO', valorCompra: 5000, plazoMeses: 12, frecuencia: 'MENSUAL', pin: '258014' });
+    expect(localStorage.getItem(journals()[0])).not.toMatch(/258014|token-sintetico/);
+    consulta404 = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar compra pendiente' }));
+    await screen.findByText(/Aún no hay una compra confirmada/);
+    expect(operaciones).toHaveLength(1); expect(efectos).toBe(1); expect(journals()).toHaveLength(1);
+    expect(fetchSimulado.mock.calls.some(([u]) => String(u).endsWith(`/qr/intentos/${key}`))).toBe(true);
+    await confirmar();
+    await screen.findByText(/Compra confirmada #1/);
+    expect(operaciones).toHaveLength(2); expect(operaciones[1].key).toBe(key); expect(efectos).toBe(1);
+    expect(journals()).toHaveLength(0);
   });
   it('efectivo: recupera recibo tras corte y recarga sin reconstruir observaciones; permite nueva recarga legítima', async () => {
     const vista = render(<MemoryRouter><MiComercioPage /></MemoryRouter>); await seleccionarCliente(); await confirmarEfectivo();

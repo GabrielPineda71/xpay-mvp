@@ -271,6 +271,11 @@ public class LibranzaAnticipoService
 
             await pruebaPin.RevalidarAsync(_db, idUsuario);
 
+            // Una recuperación ya confirmada salió por el recibo original arriba.
+            // Sólo un desembolso nuevo exige consentimiento actual y lo registra
+            // en la misma transacción que el anticipo, saldo y asiento.
+            AutorizacionDescuentoNomina.Exigir(req);
+
             var asoc = await _db.LibranzaEmpleadoUsuarios
                 .FirstOrDefaultAsync(a => a.IdUsuario == idUsuario && a.Estado == "ACTIVO")
                 ?? throw new UnauthorizedAccessException("No tiene un perfil de empleado de libranza asociado.");
@@ -478,6 +483,25 @@ public class LibranzaAnticipoService
             anticipo.IdTransaccionLedgerDesembolso = ledgerTx.IdTransaccionLedger;
             anticipo.UpdatedAt                     = now;
             anticipo.UpdatedByUsuario              = idUsuario;
+
+            _db.Auditorias.Add(new Auditoria
+            {
+                IdUsuario = idUsuario, IdPersona = idPersonaUsuario,
+                Modulo = "LIBRANZA", Accion = "ANTICIPO_AUTORIZACION_DESCUENTO",
+                Entidad = "libranza_anticipos", IdEntidad = anticipo.IdAnticipo.ToString(),
+                ValorNuevo = JsonSerializer.Serialize(new
+                {
+                    version = AutorizacionDescuentoNomina.Version,
+                    texto = AutorizacionDescuentoNomina.Texto,
+                    sha256 = AutorizacionDescuentoNomina.Sha256,
+                    aceptada = true, idAnticipo = anticipo.IdAnticipo, idConvenio = convenio.IdConvenio,
+                    idEmpleado = empleado.IdEmpleado, valorSolicitado = req.ValorSolicitado,
+                    valorComision = comision, valorIva = iva, valorTotalACobrar = totalACobrar,
+                    fechaPagoProgramada = anticipo.FechaPagoProgramada,
+                    fechaAceptacionUtc = now, idempotencyKey
+                }),
+                Resultado = "EXITOSO", FechaEvento = now
+            });
 
             var totalD = movimientos.Where(m => m.Naturaleza == "D").Sum(m => m.Valor);
             var totalC = movimientos.Where(m => m.Naturaleza == "C").Sum(m => m.Valor);

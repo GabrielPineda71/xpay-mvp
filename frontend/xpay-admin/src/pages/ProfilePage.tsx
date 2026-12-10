@@ -23,10 +23,18 @@ import { ConsentimientoBiometricoPendienteSection } from '../components/profile/
 // NO implementa todavía (fuera de alcance de XPAY-401): foto/avatar real
 // (upload/Blob/endpoint), auditoría visible en UI.
 export function ProfilePage() {
-  const { user } = useAuth();
-  return user?.requierePerfil === true
-    ? <PreparacionWalletSection key={user.idUsuario} fallback={<PerfilActual />} />
-    : <PerfilActual />;
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  return <>
+    {user?.requierePerfil === true
+      ? <PreparacionWalletSection key={user.idUsuario} fallback={<PerfilActual />} />
+      : <PerfilActual />}
+    <div className="page profile-session-footer">
+      <button type="button" className="profile-logout-button" onClick={() => { logout(); navigate('/login'); }}>
+        Cerrar sesión
+      </button>
+    </div>
+  </>;
 }
 
 function PerfilActual() {

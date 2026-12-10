@@ -27,7 +27,7 @@ function getApiLabel(): string {
 export function Layout() {
   const { user, logout } = useAuth();
   const navigate          = useNavigate();
-  const { pathname }      = useLocation();
+  const { pathname, search } = useLocation();
   const view              = user ? getViewForUser(user) : 'wallet';
   const accesoPerfil      = view === 'wallet' && user?.requierePerfil === true;
   const nuevoBreb = useBrebEnviosConfig(user ? String(user.idUsuario) : 'sin-sesion', view === 'wallet' && !accesoPerfil);
@@ -48,7 +48,7 @@ export function Layout() {
 
   if (accesoPerfil) return <div className="wallet-onboarding-shell">
     <header className="onboarding-header"><BrandMark variant="logo" theme="teal" className="onboarding-brand" />
-      <div><span className="onboarding-user">{user?.usuario}</span><button type="button" onClick={handleLogout}>Cerrar sesión</button></div>
+      <span className="onboarding-user">{user?.usuario}</span>
     </header><main><Outlet /></main>
   </div>;
 
@@ -100,13 +100,15 @@ export function Layout() {
           navigate('/mi-wallet/cartera');
           break;
         case 'profile':
-          // WalletShell ya abre ProfileSheet internamente; nada que navegar.
+          navigate('/mi-wallet/perfil');
           break;
       }
     };
 
     const activeNav: WalletNavItem | undefined =
       pathname === '/mi-wallet/cartera' || pathname === '/mi-wallet/libranza' ? 'products' :
+      pathname === '/mi-wallet' && new URLSearchParams(search).get('tab') === 'movimientos' ? 'movements' :
+      pathname === '/mi-wallet' && new URLSearchParams(search).get('tab') === 'pagar' ? 'qr' :
       pathname === '/mi-wallet' ? 'home' :
       undefined;
 
@@ -125,11 +127,6 @@ export function Layout() {
           onAction={handleAction}
           brebEnviosHabilitado={!nuevoBreb.conocido || nuevoBreb.habilitado}
           onNavigate={handleNavigate}
-          // XPAY-392 — "Mi perfil" (ProfileSheet) deja de estar deshabilitado:
-          // navega a la página real de Perfil. WalletShell ya abre el mismo
-          // ProfileSheet tanto desde el ícono del hero como desde el ítem
-          // "Perfil" de BottomNav (ver handleNavigate 'profile' abajo, sin
-          // cambios) — un solo camino, sin comportamiento duplicado.
           onOpenProfileDetail={() => navigate('/mi-wallet/perfil')}
           preparando={preparando}
         >

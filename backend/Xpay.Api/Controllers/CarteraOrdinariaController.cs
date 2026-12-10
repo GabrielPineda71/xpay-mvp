@@ -59,6 +59,7 @@ public class CarteraOrdinariaController(
     private static readonly string[] MensajesConflictoSolicitudCupo =
     {
         "Ya tienes una solicitud de cupo en curso",
+        "Ya tienes un cupo ordinario registrado. Consulta su estado.",
         "Idempotency-Key ya utilizada para otra solicitud.",
         "Hay otra solicitud de cupo en proceso para este usuario. Intenta de nuevo en unos segundos.",
     };
@@ -174,7 +175,7 @@ public class CarteraOrdinariaController(
     public async Task<IActionResult> GetMiCupo()
     {
         var cupo = await svc.GetMiCupoAsync(IdUsuarioActual);
-        return cupo is null ? NotFound(new { error = "No tienes un cupo ordinario activo" }) : Ok(cupo);
+        return cupo is null ? NotFound(new { error = "No tienes un cupo ordinario registrado" }) : Ok(cupo);
     }
 
     // ── USUARIO: Solicitar cupo ordinario (originación PRE-CALL) ──────

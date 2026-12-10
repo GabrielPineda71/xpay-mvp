@@ -5,6 +5,8 @@ import { actorSesionFinanciero, prepararIntencion, migrarAvanceLegado, intencion
   type IntentoFinanciero, type IntencionFinanciera, type ActorFinanciero } from '../utils/intencionFinanciera.ts';
 import { esPinValido, LONGITUD_PIN, MENSAJE_FORMATO_PIN, soloDigitosPin } from '../utils/pinTransaccional.ts';
 import { SolicitarCupoPanel } from '../components/cartera/SolicitarCupoPanel.tsx';
+import { CompraQrCupoPanel } from '../components/cartera/CompraQrCupoPanel.tsx';
+import { cupoVigente } from '../utils/cupoVigente.ts';
 import '../cartera-ordinaria.css';
 
 interface MiCupo {
@@ -157,6 +159,7 @@ export function MiCarteraOrdinariaPage() {
 
   const [cupo, setCupo]           = useState<MiCupo | null>(null);
   const [cupoError, setCupoError] = useState('');
+  const [cupoConsultado, setCupoConsultado] = useState(false);
 
   // Simulador estado
   const [modo, setModo]               = useState<ModoSimulador>(origenQR ? 'compra' : 'compra');
@@ -168,6 +171,7 @@ export function MiCarteraOrdinariaPage() {
   const [simBusy, setSimBusy]         = useState(false);
   const [simError, setSimError]       = useState('');
   const [showCuotas, setShowCuotas]   = useState(false);
+  const [mostrarSimulador, setMostrarSimulador] = useState(origenQR);
 
   // Confirmación real (AVANCE_WALLET)
   const [confirmBusy, setConfirmBusy]   = useState(false);
@@ -223,9 +227,20 @@ export function MiCarteraOrdinariaPage() {
   };
 
   const cargarCupo = () => {
+    setCupoConsultado(false);
     get<MiCupo>('/api/cartera-ordinaria/mi-cupo')
-      .then(data => { setCupoError(''); setCupo(data); cargarWalletSaldo(data.idWallet); })
-      .catch(() => setCupoError('No tienes un cupo ordinario activo.'));
+      .then(data => {
+        if (!data || !Number.isSafeInteger(data.idCupo) || data.idCupo <= 0
+          || !Number.isSafeInteger(data.idWallet) || data.idWallet <= 0 || typeof data.estado !== 'string'
+          || ![data.cupoAprobado, data.cupoUsado, data.cupoDisponible].every(Number.isFinite))
+          throw new Error('Cupo no confirmado.');
+        setCupoError(''); setCupo(data); setCupoConsultado(true); cargarWalletSaldo(data.idWallet);
+      })
+      .catch(err => {
+        if (err instanceof ApiError && err.status === 404) {
+          setCupo(null); setCupoError('No tienes un cupo ordinario registrado.'); setCupoConsultado(true);
+        } else setCupoError('No pudimos confirmar tu cupo. Actualiza el estado antes de continuar.');
+      });
   };
 
   const cargarCreditos = () => {
@@ -386,13 +401,14 @@ export function MiCarteraOrdinariaPage() {
   const tipoUtilizacion = modo === 'desembolso' ? 'AVANCE_WALLET' : 'COMPRA_COMERCIO';
 
   const cupoDisponible = cupo ? cupo.cupoDisponible : 0;
+  const cupoUtilizable = cupoConsultado && cupoVigente(cupo?.estado, cupo?.fechaVencimiento);
   const montoNum       = Number(monto) || 0;
   const superaCupo     = cupo && montoNum > cupoDisponible;
 
   const simular = async () => {
     if (avanceEnCurso.current) return;
     if (!monto || montoNum <= 0) { setSimError('Ingresa un monto válido'); return; }
-    if (!cupo)                   { setSimError('No tienes cupo activo'); return; }
+    if (!cupoUtilizable)         { setSimError('Tu cupo no está disponible para nuevas operaciones.'); return; }
     if (superaCupo)              { setSimError(`El valor supera tu cupo disponible (${fmt(cupoDisponible)})`); return; }
     setSimBusy(true); setSimError(''); setSim(null); setShowCuotas(false);
     setConfirmResult(null); setConfirmError(''); setConfirmAcepta(false); setConfirmPin(''); setAvanceRecuperado(null);
@@ -423,6 +439,11 @@ export function MiCarteraOrdinariaPage() {
     else setMonto('');
   };
 
+  const abrirDesembolso = () => {
+    cambiarModo('desembolso');
+    setMostrarSimulador(true);
+  };
+
   return (
     <div className="cartera-page">
       {/* Acceso al anticipo de nómina desde "Productos": la franja principal
@@ -451,7 +472,7 @@ export function MiCarteraOrdinariaPage() {
         <div style={{ padding: '0.75rem 1rem', background: '#e8f5e9', border: '1px solid #c8e6c9', borderRadius: 6, marginBottom: '1rem', fontSize: 13 }}>
           <strong>Pago desde QR:</strong> comercio <code>{qpQrCode}</code>
           {qpValor && <> · Valor: <strong>{fmt(Number(qpValor))}</strong></>}
-          <span style={{ marginLeft: 8, color: '#555' }}>— Usa el simulador abajo para ver el plan en cuotas.</span>
+          <span style={{ marginLeft: 8, color: '#555' }}>— Revisa tus cuotas antes de confirmar.</span>
         </div>
       )}
 
@@ -461,6 +482,9 @@ export function MiCarteraOrdinariaPage() {
           {cupoError}
         </div>
       ) : cupo ? (
+        <section aria-label="Resumen del cupo">
+        <p className="cartera-cupo-estado">Estado: <strong>{cupo.estado.replace(/_/g, ' ')}</strong></p>
+        {cupo.fechaVencimiento && !cupoUtilizable && cupo.estado === 'ACTIVO' && <p>La vigencia de este cupo finalizó. Contacta a XPAY.</p>}
         <div className="cartera-grid" style={{ marginBottom: '2rem' }}>
           {[
             { label: 'Cupo aprobado',   value: fmt(cupo.cupoAprobado),   color: '#1565c0' },
@@ -476,13 +500,30 @@ export function MiCarteraOrdinariaPage() {
             </div>
           ))}
         </div>
+        </section>
       ) : (
         <p style={{ color: '#888' }}>Cargando cupo…</p>
       )}
 
-      <SolicitarCupoPanel cupoActivo={cupo?.estado === 'ACTIVO'} onCupoActualizado={cargarCupo} />
+      {cupoConsultado && <SolicitarCupoPanel cupoActivo={cupo?.estado === 'ACTIVO'} cupoExistente={!!cupo} onCupoActualizado={cargarCupo} />}
+      {!cupoConsultado && cupoError && <button type="button" className="wallet-send-link-btn" onClick={cargarCupo}>Actualizar estado del cupo</button>}
 
-      {/* Selector de modo */}
+      {cupoUtilizable && <section className="cartera-utilizar" aria-label="Cómo utilizar tu cupo">
+        <h3>¿Cómo quieres usar tu cupo?</h3>
+        <div className="cartera-mode-selector">
+          <button type="button" className="cartera-mode-button" onClick={abrirDesembolso}>Desembolsar a mi Wallet</button>
+          <Link className="cartera-mode-button" to="/mi-wallet?tab=pagar">Comprar con QR</Link>
+        </div>
+      </section>}
+
+      {cupoUtilizable && <button type="button" className="wallet-send-link-btn cartera-simulador-toggle"
+        aria-expanded={mostrarSimulador} aria-controls="cartera-simulador-opcional"
+        onClick={() => setMostrarSimulador(v => !v)}>
+        {mostrarSimulador ? 'Cerrar simulador de crédito' : 'Simular un crédito'}
+      </button>}
+
+      {/* La simulación se abre sólo por una elección del titular. */}
+      {mostrarSimulador && cupoUtilizable && <section id="cartera-simulador-opcional" aria-label="Simulador de crédito">
       <div className="cartera-mode-selector" role="group" aria-label="Tipo de crédito">
         <button
           type="button"
@@ -498,7 +539,7 @@ export function MiCarteraOrdinariaPage() {
           aria-pressed={modo === 'desembolso'}
           onClick={() => cambiarModo('desembolso')}
         >
-          Desembolsar a mi Wallet
+          Desembolso a Wallet
         </button>
       </div>
 
@@ -647,15 +688,7 @@ export function MiCarteraOrdinariaPage() {
                 {confirmError && <p style={{ color: '#c62828', margin: '0 0 0.75rem', fontSize: 13 }}>{confirmError}</p>}
               </>
             )
-          ) : (
-            <div style={{ marginBottom: '0.75rem', padding: '0.75rem', background: '#fff8e1', borderRadius: 6, border: '1px solid #ffe082', fontSize: 13 }}>
-              La compra en comercio está disponible solo para simulación.
-              <br />
-              <button disabled style={{ marginTop: 8, padding: '8px 24px', background: '#bdbdbd', color: '#fff', border: 'none', borderRadius: 4, cursor: 'not-allowed', fontSize: 14 }}>
-                Compra no disponible
-              </button>
-            </div>
-          )}
+          ) : !origenQR ? <p>Para pagar una compra, escanea el QR del comercio y elige Cupo Ordinario.</p> : null}
 
           <br />
           <button onClick={() => setShowCuotas(v => !v)}
@@ -693,6 +726,12 @@ export function MiCarteraOrdinariaPage() {
           )}
         </div>
       )}
+      </section>}
+
+      <CompraQrCupoPanel codigoQr={origenQR ? qpQrCode : ''}
+        simulacion={mostrarSimulador && modo === 'compra' ? sim : null}
+        cupoUtilizable={cupoUtilizable} cupoDisponible={cupoDisponible}
+        onActualizado={() => { cargarCupo(); cargarCreditos(); }} />
 
       {/* Mis créditos de Cartera Ordinaria — pago manual de cuotas desde Wallet */}
       <div style={{ marginTop: '2.5rem', paddingTop: '1.5rem', borderTop: '2px solid #e0e0e0' }}>

@@ -68,9 +68,10 @@ function mensajeEstado(s: Solicitud): string {
   }
 }
 
-export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCupoActualizado }: {
+export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, cupoExistente = false, onCupoActualizado }: {
   actor?: string | null;
   cupoActivo?: boolean;
+  cupoExistente?: boolean;
   onCupoActualizado?: () => void;
 }) {
   const actor = actorProp === undefined ? actorSesion() : actorProp;
@@ -152,7 +153,7 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
   }, [actor]);
 
   async function solicitar(continuar = false, reintentar = false) {
-    if (!actor || operando.current || cargando || !disponibilidad?.disponible || cupoActivo) return;
+    if (!actor || operando.current || cargando || !disponibilidad?.disponible || cupoActivo || cupoExistente) return;
     if (recuperacion && !(reintentar && ausenciaConfirmada && !solicitud && intencion?.creacionPendiente)) return;
     if (continuar) {
       if (solicitud?.estadoSolicitud !== 'RECIBIDA' || disponibilidad.habilitado
@@ -189,7 +190,7 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
   }
 
   async function aceptarYConsultar() {
-    if (!actor || operando.current || cargando || recuperacion || !acepta || !texto
+    if (!actor || operando.current || cargando || recuperacion || cupoExistente || cupoActivo || !acepta || !texto
       || !disponibilidad?.disponible || !disponibilidad.habilitado || solicitud?.estadoSolicitud !== 'RECIBIDA'
       || intencion?.evaluacionIntentada && intencion.solicitudId === solicitud.idSolicitud) return;
     const v = generacion.current;
@@ -223,7 +224,7 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
   }
 
   async function continuarEvaluacion() {
-    if (!actor || operando.current || cargando || recuperacion || !disponibilidad?.disponible
+    if (!actor || operando.current || cargando || recuperacion || cupoExistente || cupoActivo || !disponibilidad?.disponible
       || !disponibilidad.habilitado || !solicitud
       || !['EN_EVALUACION', 'APROBADA_PENDIENTE_CUPO'].includes(solicitud.estadoSolicitud)) return;
     const v = generacion.current;
@@ -258,22 +259,22 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
 
   if (!actor) return null;
   const intentoEnviado = !!solicitud && intencion?.evaluacionIntentada === true && intencion.solicitudId === solicitud.idSolicitud;
-  const puedeContinuar = disponibilidad?.disponible && !disponibilidad.habilitado
+  const puedeContinuar = !cupoExistente && disponibilidad?.disponible && !disponibilidad.habilitado
     && solicitud?.estadoSolicitud === 'RECIBIDA' && !cupoActivo && !intentoEnviado && !recuperacion;
-  const puedeAutorizar = disponibilidad?.disponible && disponibilidad.habilitado && solicitud?.estadoSolicitud === 'RECIBIDA'
+  const puedeAutorizar = !cupoExistente && !cupoActivo && disponibilidad?.disponible && disponibilidad.habilitado && solicitud?.estadoSolicitud === 'RECIBIDA'
     && !intentoEnviado && !recuperacion;
-  const puedeReintentarSolicitud = !solicitud && !cupoActivo && disponibilidad?.disponible
+  const puedeReintentarSolicitud = !solicitud && !cupoActivo && !cupoExistente && disponibilidad?.disponible
     && ausenciaConfirmada && intencion?.creacionPendiente === true;
-  const puedeReanudar = disponibilidad?.disponible && disponibilidad.habilitado && solicitud
+  const puedeReanudar = !cupoExistente && !cupoActivo && disponibilidad?.disponible && disponibilidad.habilitado && solicitud
     && ['EN_EVALUACION', 'APROBADA_PENDIENTE_CUPO'].includes(solicitud.estadoSolicitud) && !recuperacion;
   return <section className="cartera-solicitud" aria-labelledby="solicitud-cupo-titulo" aria-busy={cargando || ocupado}>
-    <h3 id="solicitud-cupo-titulo">Solicitar cupo</h3>
+    <h3 id="solicitud-cupo-titulo">{cupoExistente || solicitud ? 'Estado de tu cupo' : 'Solicitar cupo'}</h3>
     {cargando ? <p role="status">Consultando el estado de tu solicitud…</p> : <>
       {error && <p role="alert">{error}</p>}
       {solicitud ? <p role="status">{intentoEnviado && solicitud.estadoSolicitud === 'RECIBIDA'
         ? ocupado ? 'Procesando tu evaluación…' : 'No pudimos confirmar el resultado. Tu solicitud necesita revisión de XPAY.'
         : puedeContinuar ? 'Tu solicitud está guardada. Continúa para revisar la autorización.' : mensajeEstado(solicitud)}</p>
-        : cupoActivo ? <p>Tu cupo está disponible en esta pantalla.</p>
+        : cupoExistente || cupoActivo ? <p>Tu cupo ya está registrado. Consulta su estado en esta pantalla.</p>
           : disponibilidad?.disponible ? <p>Solicita la evaluación de tu cupo. El resultado se determina al evaluar tu solicitud.</p>
             : <p>{disponibilidad?.mensaje || 'La solicitud de cupo no está disponible en este momento.'}</p>}
       {disponibilidad?.requierePrimerApellido && <Link to="/mi-wallet/perfil">Completar mi primer apellido</Link>}
@@ -281,7 +282,7 @@ export function SolicitarCupoPanel({ actor: actorProp, cupoActivo = false, onCup
         && disponibilidad?.estado !== 'AUTORIZACION_BIOMETRICA_REQUERIDA' && <Link to="/mi-wallet/perfil">Revisar mi perfil</Link>}
       {disponibilidad?.estado === 'AUTORIZACION_BIOMETRICA_REQUERIDA'
         && <ConsentimientoBiometricoPendienteSection actor={actor} requerido onActualizado={() => { void cargar(); }} />}
-      {!solicitud && !cupoActivo && disponibilidad?.disponible && !recuperacion
+      {!solicitud && !cupoActivo && !cupoExistente && disponibilidad?.disponible && !recuperacion
         && <button type="button" className="btn-breb" disabled={ocupado} onClick={() => void solicitar()}>{ocupado ? 'Preparando solicitud…' : 'Solicitar mi cupo'}</button>}
       {puedeReintentarSolicitud && <button type="button" className="btn-breb" disabled={ocupado}
         onClick={() => void solicitar(false, true)}>{ocupado ? 'Recuperando solicitud…' : 'Reintentar solicitud'}</button>}

@@ -8,6 +8,7 @@ import { fmtMoney, fmtDate } from '../utils.ts';
 import { ambienteXpay, monedaVisible } from '../config/ambiente.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { HeroBalanceCard } from '../components/wallet/HeroBalanceCard.tsx';
+import { ShareQrButton } from '../components/wallet/ShareQrButton.tsx';
 import { BrebEnviarLlave } from '../components/wallet/BrebEnviarLlave.tsx';
 import { BrebEnviosConfiguracionAviso } from '../components/wallet/BrebEnviosConfiguracionAviso.tsx';
 import { useBrebEnviosConfig, useEnvioBrebPendiente } from '../hooks/useBrebEnviosConfig.ts';
@@ -96,6 +97,7 @@ interface EstadoCuenta {
 }
 
 interface MiWallet {
+  nombres?: string | null;
   idWallet:     number;
   idPersona:    number;
   nombreWallet: string;
@@ -312,6 +314,7 @@ export function UserWalletPage() {
   const [miWalletLoading, setMiWalletLoading]  = useState(true);
 
   // ── Account data ──────────────────────────────────────────────────────────
+  const [saldoVisible, setSaldoVisible] = useState(true);
   const [cuenta,     setCuenta]     = useState<EstadoCuenta | null>(null);
   const [loading,    setLoading]    = useState(true);
   const [dataErr,    setDataErr]    = useState<string | null>(null);
@@ -911,13 +914,6 @@ export function UserWalletPage() {
     await generarQr(amount);
   }
 
-  function handleDescargarQr() {
-    if (!recQrSrc || !user) return;
-    const a = document.createElement('a');
-    a.href = recQrSrc;
-    a.download = `xpay-recibir-${user.usuario}.png`;
-    a.click();
-  }
 
   // ── Transfer handler ──────────────────────────────────────────────────────
   async function handleEnviar(e: FormEvent) {
@@ -1376,7 +1372,7 @@ export function UserWalletPage() {
   if (!user || miWalletLoading) {
     return (
       <div className="page">
-        <h2>Mi Wallet</h2>
+        <h2>Hola</h2>
         <div className="loading">Cargando wallet...</div>
       </div>
     );
@@ -1384,7 +1380,7 @@ export function UserWalletPage() {
   if (!miWallet) {
     return (
       <div className="page">
-        <h2>Mi Wallet</h2>
+        <h2>Hola</h2>
         <div className="error-msg">No se encontró una wallet activa para tu usuario. Contacta al administrador.</div>
       </div>
     );
@@ -1435,20 +1431,7 @@ export function UserWalletPage() {
         </div>
       )}
 
-      <h2>Mi Wallet</h2>
-
-      {/* XPAY-415 — el encabezado técnico (Usuario/Wallet #/QA-Demo, la barra
-          de auto-refresh visible y el badge "Verificación de identidad"
-          repetido) se retira de esta vista: no aporta a la operación normal
-          y esa misma información (identidad, actualización) ya vive en
-          Perfil. La lógica de actualización automática (polling, loadCuenta,
-          useEffect) sigue intacta y corriendo en segundo plano — solo se
-          quita su indicador visual. */}
-
-      {/* XPAY-422 A3 — identificación simple del usuario, SIEMPRE visible,
-          independiente del estado KYC. Reemplaza el espacio que antes ocupaba
-          la franja "Aprobado" — texto plano, sin badge, sin color de estado. */}
-      <p className="wallet-username-label">{user.usuario}</p>
+      <h2>{miWallet?.nombres?.trim() ? `Hola, ${miWallet.nombres.trim().replace(/\s+/g, ' ')}` : 'Hola'}</h2>
 
       {/* ── KYC status section ───────────────────────────────────────────── */}
       {/* XPAY-422 A2 — el bloque completo (badge + notas + botones) deja de
@@ -1538,6 +1521,9 @@ export function UserWalletPage() {
             <HeroBalanceCard
               saldoFormateado={fmtMoney(cuenta.saldoDisponible)}
               estado={cuenta.estado}
+              saldoVisible={saldoVisible}
+              onToggleSaldo={() => setSaldoVisible(v => !v)}
+              onOpenMovimientos={() => setTab('movimientos')}
             />
             {miWallet && (
               <button type="button" className="wallet-receive-generate-btn" onClick={() => setTab('recargar-breb')}>
@@ -1550,52 +1536,11 @@ export function UserWalletPage() {
             {cuenta.saldoRetenido > 0 && (
               <div className="wallet-held-balance-row" data-testid="saldo-retenido">
                 <span>Saldo retenido (retiro en proceso)</span>
-                <strong>{fmtMoney(cuenta.saldoRetenido)}</strong>
+                <strong>{saldoVisible ? fmtMoney(cuenta.saldoRetenido) : '••••••'}</strong>
               </div>
             )}
 
-            {/* XPAY-415 — "Últimos movimientos": mismos datos ya cargados en
-                `cuenta.movimientos` (GET /api/reportes/mi-estado-cuenta, sin
-                endpoint nuevo), mismo orden que entrega el backend (más
-                reciente primero) y misma función descripcionVisible()/estilo
-                de fila que el tab "Movimientos" — solo recortado a 10 y con
-                jerarquía visual propia, separado de la tarjeta de saldo. */}
-            <div className="wallet-recent-movements">
-              <div className="wallet-recent-movements-header">
-                <span className="wallet-movements-title">Últimos movimientos</span>
-                {cuenta.movimientos.length > 0 && (
-                  <button
-                    type="button"
-                    className="wallet-send-link-btn"
-                    onClick={() => setTab('movimientos')}
-                  >
-                    Ver todos los movimientos
-                  </button>
-                )}
-              </div>
-              {cuenta.movimientos.length > 0 ? (
-                <ul className="wallet-movements-list">
-                  {cuenta.movimientos.slice(0, 10).map(m => (
-                    <li key={m.idMovimiento} className="wallet-movement-item">
-                      <div className="wallet-movement-main">
-                        <span className="wallet-movement-desc">{descripcionVisible(m)}</span>
-                        <span className={`wallet-movement-value${m.naturaleza === 'C' ? ' wallet-movement-value--credit' : ' wallet-movement-value--debit'}`}>
-                          {m.naturaleza === 'C' ? '+' : '−'}{fmtMoney(m.valor)}
-                        </span>
-                      </div>
-                      <div className="wallet-movement-meta">
-                        <span className={`wallet-movement-badge${m.naturaleza === 'C' ? ' wallet-movement-badge--credit' : ' wallet-movement-badge--debit'}`}>
-                          {m.tipoMovimiento}
-                        </span>
-                        <span className="wallet-movement-date">{fmtDate(m.fecha)}</span>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="empty">Sin movimientos registrados.</div>
-              )}
-            </div>
+
           </>
         ) : null
       )}
@@ -1627,9 +1572,8 @@ export function UserWalletPage() {
               {recQrAmount != null && (
                 <p className="wallet-receive-qr-subcaption">Con valor {fmtMoney(recQrAmount)}</p>
               )}
-              <button className="wallet-receive-download-btn" onClick={handleDescargarQr}>
-                ↓ Descargar QR PNG
-              </button>
+              <ShareQrButton imageSrc={recQrSrc} fileName={`xpay-recibir-${user.usuario}.png`}
+                title="Mi QR XPAY para recibir dinero" className="wallet-receive-download-btn" disabled={recQrBusy} />
             </div>
           ) : (
             <div className="wallet-receive-qr-loading">Generando tu QR...</div>

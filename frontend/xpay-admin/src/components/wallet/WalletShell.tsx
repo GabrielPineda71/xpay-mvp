@@ -1,7 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { WalletHero } from './WalletHero.tsx';
 import { BottomNav, type WalletNavItem } from './BottomNav.tsx';
-import { ProfileSheet } from './ProfileSheet.tsx';
 import type { WalletPrimaryAction } from './UserPrimaryActions.tsx';
 import '../../wallet-shell.css';
 
@@ -19,37 +18,26 @@ interface WalletShellProps {
   brebEnviosHabilitado?: boolean;
 }
 
-// Shell visual del usuario final XPAY — completamente aislado de
-// administración/comercio/empresa, autenticación, router y backend.
-// Todo llega por props; el único estado local es la visibilidad del
-// panel de perfil (una sola instancia, compartida por el botón del
-// hero y el ítem "Perfil" de BottomNav, para no duplicar el panel).
-//
-// Montado en src/components/Layout.tsx únicamente cuando
-// getViewForUser(user) === 'wallet' (UI-2B). admin/comercio/empresa
-// siguen usando el <div className="layout"> original, sin cambios.
+// Shell visual del usuario final. El icono superior navega directamente a
+// Perfil; el cierre de sesión vive al final de esa página.
 export function WalletShell({
   children,
-  userName,
   activeNav,
-  onLogout,
   onAction,
   onNavigate,
   onOpenProfileDetail,
   preparando = false,
   brebEnviosHabilitado = false,
 }: WalletShellProps) {
-  const [profileOpen, setProfileOpen] = useState(false);
-
-  function handleNavigate(item: WalletNavItem) {
-    if (item === 'profile') setProfileOpen(true);
-    onNavigate(item);
+  function openProfile() {
+    if (onOpenProfileDetail) onOpenProfileDetail();
+    else onNavigate('profile');
   }
 
   return (
     <div className="wallet-shell-v2">
       <WalletHero
-        onOpenProfile={() => setProfileOpen(true)}
+        onOpenProfile={openProfile}
         onAction={onAction}
         mostrarAcciones={!preparando}
         brebEnviosHabilitado={brebEnviosHabilitado}
@@ -59,16 +47,7 @@ export function WalletShell({
         {children}
       </div>
 
-      <BottomNav activeItem={activeNav} onNavigate={handleNavigate} soloPreparacion={preparando} />
-
-      {profileOpen && (
-        <ProfileSheet
-          userName={userName}
-          onLogout={onLogout}
-          onClose={() => setProfileOpen(false)}
-          onOpenProfileDetail={onOpenProfileDetail}
-        />
-      )}
+      <BottomNav activeItem={activeNav} onNavigate={onNavigate} soloPreparacion={preparando} />
     </div>
   );
 }

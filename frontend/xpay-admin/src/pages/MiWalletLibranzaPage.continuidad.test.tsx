@@ -8,12 +8,14 @@ const actor = { idUsuario: 31, idPersona: 41, token: 'token-sintetico-nomina' };
 const RUTA = '/api/libranza/cliente/anticipos';
 const LEGADO = 'xpay_libranza_anticipo_idempotency';
 const KEY = '11111111-2222-4333-8444-555555555555';
+const VERSION = 'ANTICIPO_DESCUENTO_NOMINA_20261210_V1';
+const TEXTO = 'Autorizo de forma expresa e irrevocable el descuento del valor total de este anticipo del próximo pago de mi nómina o de mi liquidación si termina mi contrato antes del descuento, dentro de los límites legales aplicables.';
 const fetchSimulado = vi.fn();
 let cortar: boolean; let consulta404: boolean; let pinIncorrecto: boolean;
 let efectos: number; let usado: number;
 let anteriores: ReturnType<typeof anticipo>[]; let historial: ReturnType<typeof anticipo>[];
 let cupoBloqueadoIncoherente: boolean; let sinCorte: boolean; let diaPagoBloqueado: boolean;
-let operaciones: { key: string; body: { valorSolicitado: number; pin: string; fechaSimulada?: string } }[];
+let operaciones: { key: string; body: { valorSolicitado: number; pin: string; fechaSimulada?: string; autorizaDescuentoNomina: boolean; versionAutorizacionDescuento: string } }[];
 let recibos: Map<string, ReturnType<typeof anticipo>>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 function anticipo(id = 1, importe = 50000) {
@@ -28,6 +30,7 @@ async function receptor(input: RequestInfo | URL, init?: RequestInit): Promise<R
     if (url.pathname === '/api/libranza/cliente/mi-cupo') return json({ success: true, data: {
       idConvenio: 5, nombreEmpresa: 'Empresa sintética', idEmpleado: 8, nombresEmpleado: 'Persona sintética', numeroDocumento: 'DOC-SINTETICO',
       periodicidadPago: 'QUINCENAL', anticiposActivos: [...recibos.values()], historialAnticipos: historial,
+      versionAutorizacionDescuento: VERSION, textoAutorizacionDescuento: TEXTO,
       puedeSolicitarAnticipo: anteriores.length === 0 && !diaPagoBloqueado && usado < 100000,
       motivoBloqueo: anteriores.length ? 'Espera a que se aplique el pago de los anticipos anteriores.'
         : diaPagoBloqueado ? 'El convenio no permite solicitar anticipos el día de pago.' : null,
@@ -44,6 +47,7 @@ async function receptor(input: RequestInfo | URL, init?: RequestInit): Promise<R
   if (init?.method === 'POST' && url.pathname === RUTA) {
     const key = new Headers(init.headers).get('Idempotency-Key')!; const body = JSON.parse(String(init.body));
     operaciones.push({ key, body }); expect(key).toMatch(/^[0-9a-f-]{36}$/i); expect(body.pin).toBe('258014');
+    expect(body.autorizaDescuentoNomina).toBe(true); expect(body.versionAutorizacionDescuento).toBe(VERSION);
     if (pinIncorrecto) { pinIncorrecto = false; return json({ codigo: 'PIN_INCORRECTO', message: 'PIN sintético incorrecto.' }, 400); }
     let data = recibos.get(key);
     if (!data) { data = anticipo(++efectos, body.valorSolicitado); usado += body.valorSolicitado; recibos.set(key, data); }
@@ -65,6 +69,8 @@ const journals = () => Object.keys(localStorage).filter(k => k.startsWith('xpay_
 async function enviar(importe = 50000) {
   fireEvent.change(await screen.findByPlaceholderText('100000'), { target: { value: String(importe) } });
   fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
+  const autorizacion = screen.getByRole('checkbox', { name: TEXTO }) as HTMLInputElement;
+  if (!autorizacion.checked) fireEvent.click(autorizacion);
   fireEvent.click(screen.getByRole('button', { name: /^(Solicitar anticipo|Reintentar anticipo pendiente)$/ }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Solicitando...' })).not.toBeInTheDocument());
 }
@@ -113,6 +119,7 @@ describe('Continuidad QA de Anticipo de Nómina', () => {
     const campo = await screen.findByPlaceholderText('100000');
     fireEvent.change(campo, { target: { value: '50000' } });
     fireEvent.change(screen.getByLabelText(/PIN transaccional/), { target: { value: '258014' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: TEXTO }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Solicitar anticipo' })).toBeEnabled());
     anteriores = [{ ...anticipo(90, 40000), fechaPagoProgramada: '2026-11-30' }];
     cupoBloqueadoIncoherente = true;
