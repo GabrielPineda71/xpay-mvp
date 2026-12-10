@@ -67,8 +67,8 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
         if(row.EstadoPassport!="SETTLED")row.EstadoPassport=status;
         if(fuente==Consulta){row.Fuente=Consulta;row.FechaUltimaConsulta=DateTime.UtcNow;}else if(row.Fuente!=Consulta||row.FechaUltimaConsulta is null)row.Fuente=Webhook;
         row.IdEventoFirmado??=evento;row.FechaActualizacion=DateTime.UtcNow;
-        if(p.SettledAt is not null&&DateTimeOffset.TryParse(p.SettledAt,CultureInfo.InvariantCulture,DateTimeStyles.None,out var settled))
-            row.FechaLiquidacionPassport??=settled.UtcDateTime;
+        if(PassportSettlementTimestamp.TryParse(p.SettledAt,out var settled))
+            row.FechaLiquidacionPassport??=settled;
         var error=Validar(p,expected,account);
         if(error is not null&&error!="DATOS_INCOMPLETOS"&&error!="PAGO_NO_LIQUIDADO")row.Conflicto=true;
         row.Motivo=row.Conflicto?"DATOS_CONTRADICTORIOS":error??(row.ReferenciaQr is null?"SIN_REFERENCIA":"APLICACION_PENDIENTE");

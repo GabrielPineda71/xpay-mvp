@@ -653,6 +653,7 @@ export function ComerciosAliadosPage() {
         </div>
         <Notif />
         <p><Link to={`/admin/parametros-liquidacion-comercio?idComercioAliado=${selected.idComercioAliado}`}>Parámetros de liquidación de este comercio</Link></p>
+        <p><Link to={`/admin/tarifas-cobro?idComercioAliado=${selected.idComercioAliado}`}>Tarifa de cobros QR bancarios de este comercio</Link></p>
         <HabilitarComercioOperativoSection key={selected.idComercioAliado} comercio={selected}
           onHabilitado={idComercio => setSelected(current => current?.idComercioAliado === selected.idComercioAliado ? { ...current, idComercioExistente: idComercio } : current)} />
 

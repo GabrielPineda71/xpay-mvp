@@ -8,11 +8,13 @@ function dato<T>(respuesta: Envelope<T>): T {
   return respuesta.data;
 }
 export interface PagoPasarela { idPublico: string; estado: string; monto: number; moneda: string; fecha: string; motivo?: string | null; }
+export interface LiquidacionPasarela { comision: number; iva: number; totalDescuento: number; neto: number; origen: string; idVersion: number | null; }
 export interface CobroPasarela {
   idPublico: string; referenciaPedido: string; descripcion?: string | null; monto: number; moneda: string;
   estado: string; checkoutUrl: string; qrData?: string | null; venceUtc: string; creadoUtc: string;
   compradorNombre?: string | null; compradorEmail?: string | null; pago?: PagoPasarela | null;
   canal?: string; idEstablecimiento?: number; nombreEstablecimiento?: string | null;
+  liquidacion?: LiquidacionPasarela | null;
 }
 export interface CobroPublico {
   idPublico: string; comercio: string; referenciaPedido: string; monto: number; moneda: string;
@@ -23,7 +25,7 @@ export interface CrearCobro {
   compradorNombre?: string | null; compradorEmail?: string | null;
 }
 export interface QrFijoPasarela { idPublico: string; nombre: string; estado: string; qrData?: string | null; idEstablecimiento: number; creadoUtc: string; }
-export interface IngresoPasarela extends PagoPasarela { idCobroPublico?: string | null; idQrFijoPublico?: string | null; }
+export interface IngresoPasarela extends PagoPasarela { idCobroPublico?: string | null; idQrFijoPublico?: string | null; liquidacion?: LiquidacionPasarela | null; }
 export interface PaginaCobros { items: CobroPasarela[]; pagina: number; tamano: number; total: number; }
 export interface ResumenPasarela {
   cobrosPagados: number; totalCobros: number; ingresosQrFijo: number; totalQrFijo: number;
@@ -31,6 +33,7 @@ export interface ResumenPasarela {
   cobrosPendientes?: number; totalPendiente?: number;
   puedeCrearCobros?: boolean;
   puedeCrearQrFijos?: boolean;
+  totalComisiones?: number; totalIva?: number; totalDescuentos?: number; totalNeto?: number;
 }
 export interface FiltrosCobros { pagina?: number; tamano?: number; estado?: string; referenciaPedido?: string; desde?: string; hasta?: string; idEstablecimiento?: number; canal?: string; }
 export interface EstablecimientoPasarela { idEstablecimiento: number; nombre: string; }

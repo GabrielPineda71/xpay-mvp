@@ -3,6 +3,7 @@ import { useConsultaPasarela } from '../../hooks/useConsultaPasarela.ts';
 import { cobroFinalizado, enlaceHttps } from '../../utils/pasarela.ts';
 import { fmtDate, fmtMoney } from '../../utils.ts';
 import { ActualizarCobro, CopiarTexto, EstadoCobro, QrBancario } from './PasarelaUi.tsx';
+import { DesgloseCobro } from './DesgloseCobro.tsx';
 
 export function CobroDetalle({ id, actor, inicial }: { id: string; actor: string; inicial?: CobroPasarela | null }) {
   const consulta = useConsultaPasarela(`${actor}:cobro:${id}`, () => consultarCobro(id), {
@@ -21,6 +22,7 @@ export function CobroDetalle({ id, actor, inicial }: { id: string; actor: string
         {cobro.descripcion && <div><dt>Concepto</dt><dd>{cobro.descripcion}</dd></div>}
         <div><dt>Creado</dt><dd>{fmtDate(cobro.creadoUtc)}</dd></div>
         <div><dt>Vence</dt><dd>{fmtDate(cobro.venceUtc)}</dd></div></dl>
+      <DesgloseCobro liquidacion={cobro.liquidacion} estado={cobro.estado} />
       {pagoConfirmado(cobro) ? <div className="pasarela-notice"><strong>Pago confirmado por el banco.</strong><p>Este cobro ya fue registrado. No es necesario volver a pagarlo.</p></div>
         : cobro.estado === 'REVIEW' ? <p className="pasarela-notice pasarela-notice--warn">El ingreso requiere revisión. Conserva la referencia y espera la confirmación de XPAY antes de entregar.</p>
           : ['CREATING', 'GENERATION_UNCERTAIN'].includes(cobro.estado) ? <p className="pasarela-notice">Estamos preparando el QR de este pedido. Actualiza su estado sin crear otro cobro.</p>

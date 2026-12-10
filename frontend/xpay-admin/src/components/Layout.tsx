@@ -173,6 +173,7 @@ export function Layout() {
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/nomina-autorizaciones">Autorizaciones de anticipo</Link>}
               <Link to="/admin/comercios-aliados">Comercios Aliados</Link>
               <Link to="/admin/parametros-liquidacion-comercio">Parámetros Liquidación</Link>
+              {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && !user.roles.includes('CONSULTA_CONTABLE_XPAY') && <Link to="/admin/tarifas-cobro">Tarifas de cobro</Link>}
               <Link to="/admin/cartera-ordinaria">Cartera Ordinaria</Link>
               <Link to="/admin/wallet-recaudos-comercio">Liquidación Recaudos Comercio</Link>
               <Link to="/admin/wallet-cierres-comercio">Cierres Diarios Comercio</Link>

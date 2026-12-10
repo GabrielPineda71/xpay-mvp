@@ -11,11 +11,12 @@ URI="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"
 def sample():
     root=ET.Element("{"+URI+"}TestRun");rows=ET.SubElement(root,"{"+URI+"}Results");defs=ET.SubElement(root,"{"+URI+"}TestDefinitions")
     for cls,count in guard.REQUIRED.items():
+        class_name="Xpay.Api.Tests."+(cls if "." in cls else "Services."+cls)
         for number in range(count):
-            name=f"Xpay.Api.Tests.Services.{cls}.Synthetic{number}"
+            name=f"{class_name}.Synthetic{number}"
             ET.SubElement(rows,"{"+URI+"}UnitTestResult",testName=name,testId=name,outcome="Passed")
             d=ET.SubElement(defs,"{"+URI+"}UnitTest",id=name)
-            ET.SubElement(d,"{"+URI+"}TestMethod",className=f"Xpay.Api.Tests.Services.{cls}",name=f"Synthetic{number}",codeBase="/home/runner/work/xpay-mvp/xpay-mvp/backend/Xpay.Api.Tests/bin/Release/net8.0/Xpay.Api.Tests.dll")
+            ET.SubElement(d,"{"+URI+"}TestMethod",className=class_name,name=f"Synthetic{number}",codeBase="/home/runner/work/xpay-mvp/xpay-mvp/backend/Xpay.Api.Tests/bin/Release/net8.0/Xpay.Api.Tests.dll")
     return root
 
 
@@ -27,6 +28,12 @@ class GuardTests(unittest.TestCase):
         root=sample();rows=root.find("t:Results",guard.NS)
         rows.remove(next(r for r in rows if ".BrebDestinoOperacionSqlTests." in r.get("testName")))
         with self.assertRaises(ValueError):guard.validate(root)
+
+    def test_each_new_tariff_family_is_mandatory(self):
+        for cls in ("ComercioPasarelaTarifasSqlTests","ComercioTarifaConfiguracionSqlTests","ComercioTarifaMigracionSqlTests"):
+            root=sample();rows=root.find("t:Results",guard.NS)
+            rows.remove(next(r for r in rows if f".{cls}." in r.get("testName")))
+            with self.assertRaises(ValueError):guard.validate(root)
 
     def test_skip_or_failure_is_not_success(self):
         for outcome in ("NotExecuted","Failed"):

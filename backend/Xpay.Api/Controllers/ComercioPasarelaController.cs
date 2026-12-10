@@ -69,6 +69,7 @@ public sealed class ComercioPasarelaController(ComercioPasarelaCobrosService ser
                 : Ok(new { success = true, data = result });
         }
         catch (PasarelaNoDisponibleException ex) { return StatusCode(503,new { success=false,codigo="PASARELA_NO_DISPONIBLE",message=ex.Message }); }
+        catch (ComercioTarifaNoConfiguradaException ex) { return StatusCode(503, new { success = false, codigo = "TARIFA_NO_CONFIGURADA", message = ex.Message }); }
         catch (UnauthorizedAccessException) { return Forbid(); }
         catch (ScopeComercioAmbiguoException ex) { return Conflict(new { success=false,codigo="COMERCIO_AMBIGUO",message=ex.Message }); }
         catch (PasarelaPedidoExistenteException ex) { return Conflict(new { success=false,codigo="PEDIDO_YA_EXISTE",message=ex.Message }); }

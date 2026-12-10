@@ -34,6 +34,11 @@ function PasarelaResumenHabilitado({ filtros = {}, compacto = false }: { filtros
         <div className="pasarela-metric"><span>Saldo disponible</span><strong>{fmtMoney(xpay.data?.saldoDisponible)}</strong><small>Saldo actual de la Wallet del comercio</small></div>
         <div className="pasarela-metric"><span>Pedidos pendientes</span><strong>{banco.data?.cobrosPendientes ?? '—'}</strong><small>{banco.data?.totalPendiente !== undefined ? fmtMoney(banco.data.totalPendiente) : 'Por confirmar'}</small></div>
       </div>
+      {banco.data?.totalNeto !== undefined && <div className="pasarela-metrics" aria-label="Tarifas de los cobros confirmados">
+        <div className="pasarela-metric"><span>Comisiones XPAY</span><strong>{fmtMoney(banco.data.totalComisiones)}</strong></div>
+        <div className="pasarela-metric"><span>IVA comisiones</span><strong>{fmtMoney(banco.data.totalIva)}</strong></div>
+        <div className="pasarela-metric"><span>Neto abonado</span><strong>{fmtMoney(banco.data.totalNeto)}</strong><small>Cobros bancarios confirmados del periodo</small></div>
+      </div>}
       {!!banco.data?.pagosEnRevision && <p className="pasarela-notice pasarela-notice--warn">Ingresos por revisar: {banco.data.pagosEnRevision} · {fmtMoney(banco.data.fondosEnRevision)}. Se muestran separados del saldo disponible.</p>}
       <ActualizarCobro loading={banco.loading || xpay.loading} error={banco.error || xpay.error} actualizado={banco.actualizado}
         onActualizar={() => { banco.refresh(); xpay.refresh(); }} />

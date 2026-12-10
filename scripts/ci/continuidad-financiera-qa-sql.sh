@@ -47,11 +47,11 @@ CREATE DATABASE XPAY_CONTINUIDAD_QA;"
 migration_files=()
 for migration in database/[0-9][0-9][0-9]_*.sql; do
     case "${migration##*/}" in
-        063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql) ;;
+        063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql|069_comercio_tarifas_cobro.sql) ;;
         *) migration_files+=("$migration") ;;
     esac
 done
-migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql)
+migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql database/069_comercio_tarifas_cobro.sql)
 for migration in "${migration_files[@]}"; do
     if [[ "${migration##*/}" == '008_seed_qa_dataset.sql' ]]; then
         echo 'Aplicando fixture CI sintetico en lugar del seed QA historico'

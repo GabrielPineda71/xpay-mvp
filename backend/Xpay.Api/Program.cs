@@ -100,6 +100,7 @@ builder.Services.AddScoped<WalletRecargaBrebReconciliationRunner>();
 builder.Services.AddHostedService<WalletRecargaBrebReconciliationService>();
 builder.Services.AddScoped<ComercioAliadoService>();
 builder.Services.AddScoped<ComercioDisponibilidadService>();
+builder.Services.AddScoped<ComercioTarifaService>();
 builder.Services.AddScoped<ComercioScopeService>();
 builder.Services.AddScoped<ComercioLiquidacionAutomaticaService>();
 builder.Services.AddScoped<CarteraOrdinariaService>();
