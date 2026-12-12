@@ -20,10 +20,15 @@ function IntegracionesConAcceso({ user }: { user: AuthUser }) {
   if (loading) return <div className="pasarela"><p role="status">Verificando tu acceso…</p></div>;
   if (error || scope?.rolComercio !== 'ADMIN_COMERCIO')
     return <div className="pasarela"><p role="alert" className="pasarela-error">Esta opción está disponible para el administrador del comercio.</p></div>;
-  return <IntegracionesSesion key={`${user.idUsuario}:${user.idPersona}:${user.token}`} user={user} />;
+  return <IntegracionesSesion key={`${user.idUsuario}:${user.idPersona}:${user.token}:${scope.idComercioExistente ?? ''}`} user={user} idComercio={scope.idComercioExistente} />;
 }
 
-function IntegracionesSesion({ user }: { user: AuthUser }) {
+function Identificador({ titulo, valor }: { titulo: string; valor: string }) {
+  return <div className="pasarela-field"><span>{titulo}</span><code className="pasarela-id">{valor}</code>
+    <CopiarTexto texto={valor} label={`Copiar ${titulo}`} /></div>;
+}
+
+function IntegracionesSesion({ user, idComercio }: { user: AuthUser; idComercio?: number }) {
   const actor = `${user.idUsuario}:${user.idPersona}`;
   const lista = useConsultaPasarela(`${actor}:integraciones`, listarIntegraciones);
   const sedes = useConsultaPasarela(`${actor}:integraciones-sedes`, listarEstablecimientos, { enabled: !!lista.data });
@@ -80,12 +85,18 @@ function IntegracionesSesion({ user }: { user: AuthUser }) {
   return <div className="pasarela">
     <PasarelaEncabezado titulo="Conecta tu tienda" descripcion="API para tu servidor y checkout XPAY para cualquier página web."
       acciones={<Link className="pasarela-btn pasarela-btn--secondary" to="/comercio/cobros">Ver cobros</Link>} />
+    <section className="pasarela-panel" aria-label="Datos del comercio"><h2>Datos del comercio</h2>
+      {typeof idComercio === 'number' && Number.isSafeInteger(idComercio) && idComercio > 0
+        ? <Identificador titulo="ID del comercio" valor={String(idComercio)} />
+        : <p role="alert" className="pasarela-error">No pudimos confirmar el ID del comercio. Actualiza la página.</p>}
+    </section>
     <p className="pasarela-notice">Entrega estas credenciales sólo a tu desarrollador para configurarlas en el servidor de la tienda. No deben incluirse en React, JavaScript del navegador ni aplicaciones móviles.</p>
     {error && <p role="alert" className="pasarela-error">{error}</p>}{mensaje && <p role="status" className="pasarela-notice">{mensaje}</p>}
     {creacionIncierta && <section className="pasarela-panel"><h2>Confirma la integración creada</h2><p>Se perdió la respuesta. Actualiza la lista y revisa si la integración ya existe antes de crear otra. Las credenciales perdidas no pueden volver a mostrarse.</p>
       <button className="pasarela-btn pasarela-btn--secondary" type="button" onClick={lista.refresh}>Consultar integraciones</button></section>}
     {creada && <section className="pasarela-panel" aria-label="Credenciales de una sola visualización"><h2>Guarda las credenciales ahora</h2>
       <p>Se muestran una sola vez. Al salir de esta pantalla no podrás consultarlas de nuevo. Si las pierdes, revoca la integración y crea otra.</p>
+      <Identificador titulo="ID de integración" valor={creada.idIntegracion} />
       <h3>API key · sólo servidor</h3><code className="pasarela-secret">{creada.apiKey}</code><CopiarTexto texto={creada.apiKey} label="Copiar API key" />
       <h3 style={{ marginTop: 20 }}>Secreto de callback · sólo servidor</h3><code className="pasarela-secret">{creada.webhookSecret}</code><CopiarTexto texto={creada.webhookSecret} label="Copiar secreto de callback" />
       <div className="pasarela-actions" style={{ marginTop: 20 }}><button type="button" className="pasarela-btn" onClick={() => setCreada(null)}>Ya las guardé, ocultar credenciales</button></div>
@@ -104,6 +115,7 @@ function IntegracionesSesion({ user }: { user: AuthUser }) {
       <ul className="pasarela-list">{lista.data?.map(i => <li className="pasarela-order" key={i.idIntegracion}><div><strong>{i.nombre}</strong>
         <span className={`pasarela-badge ${i.estado === 'ACTIVE' ? 'pasarela-badge--paid' : 'pasarela-badge--pending'}`}>{i.estado === 'ACTIVE' ? 'Activa' : i.estado === 'REVOKED' ? 'Revocada' : 'Pendiente de verificación'}</span>
         <p>{i.tiendaOrigen}</p><small>{fmtDate(i.fechaCreacionUtc)}</small>
+        <Identificador titulo="ID de integración" valor={i.idIntegracion} />
         {i.estado !== 'REVOKED' && <div className="pasarela-actions" style={{ marginTop: 12 }}><button type="button" className="pasarela-btn pasarela-btn--secondary" disabled={busy} onClick={() => void verificar(i.idIntegracion)}>Verificar callback</button>
           <button type="button" className="pasarela-btn pasarela-btn--danger" disabled={busy} onClick={() => setRevocar(i.idIntegracion)}>Revocar</button></div>}</div></li>)}</ul>
       {lista.data?.length === 0 && <p>No hay integraciones creadas.</p>}
