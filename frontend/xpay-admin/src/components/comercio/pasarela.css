@@ -54,7 +54,7 @@
 .pasarela .pasarela-order-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--pc-muted); margin-top: 8px; font-size: .85rem; }
 .pasarela .pasarela-pagination { display: flex; gap: 14px; align-items: center; justify-content: center; margin-top: 20px; }
 .pasarela .pasarela-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pasarela .pasarela-secret { display: block; width: 100%; padding: 12px; border: 1px solid var(--pc-border); border-radius: 8px; background: #f5f8f9; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; font-size: .85rem; }
+.pasarela .pasarela-secret, .pasarela .pasarela-id { display: block; width: 100%; padding: 12px; border: 1px solid var(--pc-border); border-radius: 8px; background: #f5f8f9; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; font-size: .85rem; }
 .pasarela .pasarela-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 20px; }
 .pasarela .pasarela-tabs button[aria-selected=true] { color: #fff; background: var(--pc-teal); border-color: var(--pc-teal); }
 .pasarela .pasarela-empty { padding: 20px; color: var(--pc-muted); text-align: center; }

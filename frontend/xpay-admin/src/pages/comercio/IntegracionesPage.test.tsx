@@ -6,7 +6,7 @@ import { IntegracionesPage } from './IntegracionesPage.tsx';
 const mocked = vi.hoisted(() => ({ lista: vi.fn(), crear: vi.fn(), sedes: vi.fn(), rol: 'ADMIN_COMERCIO',
   user: { idUsuario: 101, idPersona: 201, usuario: 'comercio-sintetico', estado: 'ACTIVO', roles: ['COMERCIO'], token: 'TOKEN-SINTETICO', requiereCambioClave: false } }));
 vi.mock('../../auth/AuthContext.tsx', () => ({ useAuth: () => ({ user: mocked.user }) }));
-vi.mock('../../auth/useComercioScope.ts', () => ({ useComercioScope: () => ({ scope: { rolComercio: mocked.rol }, loading: false, error: null }) }));
+vi.mock('../../auth/useComercioScope.ts', () => ({ useComercioScope: () => ({ scope: { rolComercio: mocked.rol, idComercioExistente: 31 }, loading: false, error: null }) }));
 vi.mock('../../api/pasarela.ts', async () => ({ ...await vi.importActual('../../api/pasarela.ts'), listarIntegraciones: mocked.lista,
   crearIntegracion: mocked.crear, listarEstablecimientos: mocked.sedes }));
 function sesion() { localStorage.setItem('xpay_user', JSON.stringify(mocked.user)); localStorage.setItem('xpay_token', mocked.user.token); }
