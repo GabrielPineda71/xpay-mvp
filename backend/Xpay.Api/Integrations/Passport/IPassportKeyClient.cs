@@ -55,7 +55,8 @@ public interface IPassportKeyClient
     // POST /v1/resolve-key with key_value only. Passport returns the resolved
     // type; callers must validate and bind that response before confirmation.
     Task<PassportResolveKeyResponse> ResolveKeyValueAsync(
-        PassportResolveKeyValueRequest request, CancellationToken cancellationToken = default);
+        PassportResolveKeyValueRequest request, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("La resolución automática de llaves no está disponible.");
 
     // GET /v1/keys?account_id=&key_type=&key_value= — contrato confirmado
     // en XPAY-327/328. Filtro EXACTO por los tres campos simultáneamente
