@@ -15,10 +15,9 @@ const result = (estado = 'LIQUIDADO') => ({ idBrebRetiro: 57, valor: 5000, moned
 function sesion(user = actor) { localStorage.setItem('xpay_user', JSON.stringify(user)); localStorage.setItem('xpay_token', user.token); }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
 function show(props: Partial<Parameters<typeof BrebEnviarLlave>[0]> = {}) { return render(<BrebEnviarLlave user={actor} base={base} saldoDisponible={20_000} {...props} />); }
-async function preview() {
+async function preview(keyValue = 'persona@example.test') {
   const user = userEvent.setup();
-  await user.selectOptions(screen.getByLabelText('Tipo de llave'), 'EMAIL');
-  await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test');
+  await user.type(screen.getByLabelText('Llave del destinatario'), keyValue);
   await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000');
   await user.click(screen.getByRole('button', { name: 'Validar destinatario' }));
   await screen.findByText('TITULAR ***'); return user;
@@ -38,9 +37,53 @@ describe('Envío Bre-B con preparación por operación', () => {
   it('valida cualquier llave sin preregistro y muestra titular/banco/cuenta antes de PIN', async () => {
     show(); await preview();
     expect(screen.getByText('Banco sintético')).toBeInTheDocument(); expect(screen.getByText('***4321')).toBeInTheDocument();
-    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(base + '/preparar', { keyType: 'EMAIL', keyValue: 'persona@example.test', monto: 5000 });
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(base + '/preparar', { keyValue: 'persona@example.test', monto: 5000 });
     expect(mocks.get.mock.calls.every(([url]) => !String(url).includes('mi-llave') && !String(url).includes('kyc'))).toBe(true);
     expect(mocks.post.mock.calls.filter(([url]) => String(url).endsWith('/confirmar'))).toHaveLength(0);
+  });
+  it.each([
+    ['3001234567', 'PHONE', '3001234567'],
+    ['3001234567', 'ID', '3001234567'],
+    ['  0012345678  ', 'BCODE', '0012345678'],
+    ['0000123456', 'ID', '0000123456'],
+    ['@SINTETICO123', 'ALPHA', '@SINTETICO123'],
+    ['+573001234567', 'PHONE', '+573001234567'],
+  ])('consulta %s sin elegir ni inferir tipo y acepta el tipo %s confirmado por el servidor', async (input, resolvedType, sentValue) => {
+    mocks.post.mockImplementation((path: string) => Promise.resolve({ success: true, data: path.endsWith('/preparar')
+      ? { ...prep(), keyType: resolvedType, keyValueMasked: '***' + sentValue.slice(-4) } : result() }));
+    show();
+    expect(screen.queryByLabelText('Tipo de llave')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    await preview(input);
+    expect(mocks.post).toHaveBeenCalledExactlyOnceWith(base + '/preparar', { keyValue: sentValue, monto: 5000 });
+    expect(screen.getByText('TITULAR ***')).toBeInTheDocument();
+    expect(screen.getByText('Banco sintético')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Confirmar envío de/ })).toBeDisabled();
+    expect(mocks.post.mock.calls.filter(([url]) => String(url).endsWith('/confirmar'))).toHaveLength(0);
+  });
+  it.each([undefined, '', 'MOBILE', 'UNKNOWN'])('rechaza una respuesta con tipo no confirmado (%s) sin ofrecer PIN ni enviar', async keyType => {
+    mocks.post.mockResolvedValue({ success: true, data: { ...prep(), keyType } });
+    show(); const user = userEvent.setup();
+    await user.type(screen.getByLabelText('Llave del destinatario'), '3001234567');
+    await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000');
+    await user.click(screen.getByRole('button', { name: 'Validar destinatario' }));
+    await screen.findByText('No pudimos confirmar el destino. Vuelve a validarlo.');
+    expect(screen.queryByLabelText('PIN transaccional de 6 dígitos')).not.toBeInTheDocument();
+    expect(mocks.post).toHaveBeenCalledTimes(1);
+  });
+  it('una llave numérica no evita revisar el titular ni ingresar un PIN de seis dígitos', async () => {
+    mocks.post.mockImplementation((path: string) => Promise.resolve({ success: true, data: path.endsWith('/preparar')
+      ? { ...prep(), keyType: 'ID', keyValueMasked: '***4567' } : result() }));
+    show(); const user = await preview('3001234567');
+    expect(screen.getByText('TITULAR ***')).toBeInTheDocument();
+    const button = screen.getByRole('button', { name: /Confirmar envío de/ });
+    expect(button).toBeDisabled();
+    await user.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '12345');
+    expect(button).toBeDisabled(); fireEvent.click(button);
+    expect(mocks.post.mock.calls.filter(([url]) => String(url).endsWith('/confirmar'))).toHaveLength(0);
+    await user.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '6');
+    await user.click(button); await screen.findByText('Envío completado');
+    expect(mocks.post.mock.calls.filter(([url]) => String(url).endsWith('/confirmar'))).toHaveLength(1);
   });
   it('confirma sólo preparación+PIN, GUID durable, sin guardar llave/titular/PIN', async () => {
     show(); await confirm(); await screen.findByText('Envío completado');
@@ -64,20 +107,20 @@ describe('Envío Bre-B con preparación por operación', () => {
   });
   it('un preview con monto cambiado no permite confirmar', async () => {
     mocks.post.mockResolvedValue({ success: true, data: { ...prep(), monto: 6000 } }); show();
-    const user = userEvent.setup(); await user.selectOptions(screen.getByLabelText('Tipo de llave'), 'EMAIL'); await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000');
+    const user = userEvent.setup(); await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000');
     await user.click(screen.getByRole('button', { name: 'Validar destinatario' })); await screen.findByText('No pudimos confirmar el destino. Vuelve a validarlo.');
     expect(screen.queryByLabelText('PIN transaccional de 6 dígitos')).not.toBeInTheDocument();
   });
-  it.each(['entidadFinanciera','cuentaMasked'])('una validación sin %s no ofrece confirmar un destino incompleto', async campo => {
+  it.each(['titularNombreMasked','entidadFinanciera','cuentaMasked'])('una validación sin %s no ofrece confirmar un destino incompleto', async campo => {
     mocks.post.mockResolvedValue({success:true,data:{...prep(),[campo]:''}});show();
-    const user=userEvent.setup();await user.selectOptions(screen.getByLabelText('Tipo de llave'),'EMAIL');await user.type(screen.getByLabelText('Llave del destinatario'),'persona@example.test');await user.type(screen.getByLabelText('Valor a enviar (COP)'),'5000');await user.click(screen.getByRole('button',{name:'Validar destinatario'}));
+    const user=userEvent.setup();await user.type(screen.getByLabelText('Llave del destinatario'),'persona@example.test');await user.type(screen.getByLabelText('Valor a enviar (COP)'),'5000');await user.click(screen.getByRole('button',{name:'Validar destinatario'}));
     await screen.findByText('No pudimos confirmar el destino. Vuelve a validarlo.');expect(screen.queryByRole('button',{name:/Confirmar envío de/})).not.toBeInTheDocument();
   });
   it('conserva centavos y muestra exactamente el monto confirmado', async () => {
     mocks.post.mockImplementation((path: string) => Promise.resolve({ success: true, data: path.endsWith('/preparar') ? { ...prep(), monto: 5000.25 } : { ...result(), valor: 5000.25 } }));
-    show(); const user = userEvent.setup(); await user.selectOptions(screen.getByLabelText('Tipo de llave'), 'EMAIL'); await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000.25'); await user.click(screen.getByRole('button', { name: 'Validar destinatario' })); await screen.findByText('TITULAR ***');
+    show(); const user = userEvent.setup(); await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000.25'); await user.click(screen.getByRole('button', { name: 'Validar destinatario' })); await screen.findByText('TITULAR ***');
     expect(screen.getByText('$ 5.000,25')).toBeInTheDocument(); await user.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '025801'); await user.click(screen.getByRole('button', { name: 'Confirmar envío de $ 5.000,25' })); await screen.findByText('Envío completado');
-    expect(mocks.post.mock.calls[0][1]).toEqual({ keyType:'EMAIL',keyValue:'persona@example.test',monto:5000.25 });
+    expect(mocks.post.mock.calls[0][1]).toEqual({ keyValue:'persona@example.test',monto:5000.25 });
   });
   it.each([null, undefined, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'])('una respuesta sin preparación correcta (%s) no finaliza el journal', async idPreparacion => {
     mocks.post.mockImplementation((path: string) => Promise.resolve({ success: true, data: path.endsWith('/preparar') ? prep() : { ...result(), idPreparacion } }));
@@ -111,7 +154,7 @@ describe('Envío Bre-B con preparación por operación', () => {
   it('una respuesta tardía del comercio anterior no aparece ni se confirma en el nuevo', async () => {
     const late = deferred<{ success: boolean; data: ReturnType<typeof prep> }>(); mocks.post.mockReturnValue(late.promise);
     const rendered = show({ base: '/api/breb/envios/comercios/7' }); const user = userEvent.setup();
-    await user.selectOptions(screen.getByLabelText('Tipo de llave'), 'EMAIL'); await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000'); await user.click(screen.getByRole('button', { name: 'Validar destinatario' }));
+    await user.type(screen.getByLabelText('Llave del destinatario'), 'persona@example.test'); await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000'); await user.click(screen.getByRole('button', { name: 'Validar destinatario' }));
     rendered.rerender(<BrebEnviarLlave user={actor} base="/api/breb/envios/comercios/8" />);
     await act(async () => { late.resolve({ success: true, data: prep() }); }); expect(screen.queryByText('TITULAR ***')).not.toBeInTheDocument(); expect(screen.getByLabelText('Llave del destinatario')).toHaveValue('');
   });

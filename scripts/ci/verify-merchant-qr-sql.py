@@ -17,6 +17,7 @@ REQUIRED = {
     "AccesoNegocioMigracionSqlTests": 18,
     "BrebDestinoOperacionSqlTests": 57,
     "BrebDestinoOperacionMigracionSqlTests": 13,
+    "BrebLlaveAutomaticaSqlTests": 20,
     "ComercioPasarelaContinuidadSqlTests": 20,
     "ComercioPasarelaTarifasSqlTests": 17,
     "ComercioTarifaConfiguracionSqlTests": 9,

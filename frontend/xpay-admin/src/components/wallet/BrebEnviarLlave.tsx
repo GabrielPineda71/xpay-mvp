@@ -20,7 +20,7 @@ interface Props {
   actualizar?: () => void | Promise<unknown>; onAbrirLegado?: () => void;
 }
 const GUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
-const TIPOS = [['ID','Cédula o NIT'],['PHONE','Celular'],['EMAIL','Correo'],['ALPHA','Alias'],['BCODE','Código Bre-B']];
+const TIPOS = new Set(['ID', 'PHONE', 'EMAIL', 'ALPHA', 'BCODE']);
 const LEGADO = '/api/breb/retiros/real';
 const TERMINALES = ['LIQUIDADO', 'RECHAZADO', 'ERROR', 'CANCELADO'];
 const ESTADOS = ['CREADO', 'PENDIENTE_ENVIO_PASSPORT', 'ENVIADO_PASSPORT', ...TERMINALES];
@@ -29,7 +29,7 @@ const vigente = (p: Preparacion) => Number.isFinite(Date.parse(p.vigenteHasta)) 
 function preparacionValida(p: Preparacion | undefined, monto?: number): p is Preparacion {
   return !!p && GUID.test(p.idPreparacion) && p.idPreparacion !== '00000000-0000-0000-0000-000000000000'
     && montoValido(p.monto) && (monto === undefined || p.monto === monto) && p.moneda === 'COP'
-    && TIPOS.some(([t]) => t === p.keyType) && typeof p.keyValueMasked === 'string' && !!p.keyValueMasked.trim()
+    && TIPOS.has(p.keyType) && typeof p.keyValueMasked === 'string' && !!p.keyValueMasked.trim()
     && typeof p.titularNombreMasked === 'string' && !!p.titularNombreMasked.trim()
     && typeof p.entidadFinanciera === 'string' && !!p.entidadFinanciera.trim()
     && typeof p.cuentaMasked === 'string' && !!p.cuentaMasked.trim() && vigente(p);
@@ -42,7 +42,7 @@ function resultadoValido(r: Resultado | undefined, monto: number): r is Resultad
 // Sólo se persisten esos identificadores y el importe; nunca llave, titular o PIN.
 export function BrebEnviarLlave({ user, base, saldoDisponible, nombreOrigen = 'Mi Wallet', permitirNuevo = true, actualizar, onAbrirLegado }: Props) {
   const ruta = base + '/confirmar';
-  const [tipo, setTipo] = useState('ID'); const [llave, setLlave] = useState(''); const [monto, setMonto] = useState('');
+  const [llave, setLlave] = useState(''); const [monto, setMonto] = useState('');
   const [preview, setPreview] = useState<Preparacion | null>(null); const [pin, setPin] = useState('');
   const [pinEstado, setPinEstado] = useState<EstadoPin | null>(null); const [pinError, setPinError] = useState(false);
   const [pendiente, setPendiente] = useState<Pendiente | null>(null); const [resultado, setResultado] = useState<Resultado | null>(null);
@@ -74,7 +74,7 @@ export function BrebEnviarLlave({ user, base, saldoDisponible, nombreOrigen = 'M
 
   useEffect(() => {
     ++epoca.current; const consultaPin = ++versionPin.current;
-    bloqueado.current = false; setOcupado(false); setTipo('ID'); setLlave(''); setMonto(''); setPin(''); setPreview(null);
+    bloqueado.current = false; setOcupado(false); setLlave(''); setMonto(''); setPin(''); setPreview(null);
     setResultado(null); setError(null); setReintento(false); setPuedeCerrarVencida(false); setPinEstado(null); setPinError(false);
     setJournalError(false);
     try { setPendiente(leerPendiente(user, base)); } catch (e) { setError((e as Error).message); setJournalError(true); setPendiente(null); }
@@ -103,9 +103,9 @@ export function BrebEnviarLlave({ user, base, saldoDisponible, nombreOrigen = 'M
     try {
       actorFinanciero(u);
       if (leerPendiente(u, b)) throw new Error('Hay un envío pendiente. Consulta su resultado antes de continuar.');
-      const r = await post<{ success: boolean; data?: Preparacion }>(b + '/preparar', { keyType: tipo, keyValue: destino, monto: importe });
+      const r = await post<{ success: boolean; data?: Preparacion }>(b + '/preparar', { keyValue: destino, monto: importe });
       if (!actual(u, b, generacion)) return;
-      if (!r.success || !preparacionValida(r.data, importe) || r.data.keyType !== tipo) throw new Error('No pudimos confirmar el destino. Vuelve a validarlo.');
+      if (!r.success || !preparacionValida(r.data, importe)) throw new Error('No pudimos confirmar el destino. Vuelve a validarlo.');
       setPreview(r.data); setLlave('');
     } catch (e) { if (generacion === epoca.current) setError((e as Error).message || 'No pudimos validar la llave.'); }
     finally { if (generacion === epoca.current) { bloqueado.current = false; setOcupado(false); } }
@@ -246,8 +246,7 @@ export function BrebEnviarLlave({ user, base, saldoDisponible, nombreOrigen = 'M
     </div> : <>
       {!permitirNuevo && <p>Los nuevos envíos no están disponibles en este momento. Puedes consultar tu operación pendiente.</p>}
       {!preview && !pendiente && permitirNuevo && <form onSubmit={e => void validar(e)}>
-        <label>Tipo de llave<select value={tipo} disabled={ocupado} onChange={e => editar(() => setTipo(e.target.value))}>{TIPOS.map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label>Llave del destinatario<input value={llave} disabled={ocupado} onChange={e => editar(() => setLlave(e.target.value))} autoComplete="off" /></label>
+        <label>Llave del destinatario<input value={llave} disabled={ocupado} onChange={e => editar(() => setLlave(e.target.value))} placeholder="Celular, documento, correo, @alias o código" autoComplete="off" /></label>
         <label>Valor a enviar (COP)<input type="number" min="0.01" step="0.01" value={monto} disabled={ocupado} onChange={e => editar(() => setMonto(e.target.value))} /></label>
         <button type="submit" disabled={ocupado || !llave.trim() || !monto}>{ocupado ? 'Validando…' : 'Validar destinatario'}</button>
       </form>}

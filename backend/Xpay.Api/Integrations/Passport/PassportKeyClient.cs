@@ -152,6 +152,25 @@ public sealed class PassportKeyClient : IPassportKeyClient
         return RequireResolutionId(response);
     }
 
+    public async Task<PassportResolveKeyResponse> ResolveKeyValueAsync(
+        PassportResolveKeyValueRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.CustomerId))
+            throw new ArgumentException("customer_id es requerido.", nameof(request));
+        if (request.Key is null)
+            throw new ArgumentException("key es requerido.", nameof(request));
+        if (string.IsNullOrWhiteSpace(request.Key.KeyValue))
+            throw new ArgumentException("key_value es requerido.", nameof(request));
+
+        // One lookup, without probing candidate types or retrying with ID.
+        var response = await _http
+            .PostAsync<PassportResolveKeyValueRequest, PassportResolveKeyResponse>(
+                ResolveKeyPath, request, cancellationToken)
+            .ConfigureAwait(false);
+        return RequireResolutionId(response);
+    }
+
     // XPAY-328 — List Keys (GET /v1/keys), contrato confirmado en XPAY-327.
     // Read-only: no muta ningún recurso, no requiere confirm-flag alguna a
     // nivel de negocio. Filtro EXACTO por account_id+key_type+key_value —

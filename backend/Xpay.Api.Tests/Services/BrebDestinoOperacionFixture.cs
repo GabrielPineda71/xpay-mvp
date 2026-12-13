@@ -122,6 +122,10 @@ internal sealed class BrebDestinoOperacionFixture(string cs, bool merchant) : IA
     {
         await using var db = Open(); return await Service(db).PrepararAsync(Actor, Merchant, new() { KeyType = "BCODE", KeyValue = key, Monto = amount });
     }
+    internal async Task<PreparacionEnvioBrebResponse> PrepareAuto(decimal amount = 100m, string key = "3001234567")
+    {
+        await using var db = Open(); return await Service(db).PrepararAsync(Actor, Merchant, new() { KeyValue = key, Monto = amount });
+    }
     internal async Task<IdempotentOperationResult<PassportBrebRetiro>> Confirm(Guid prep, Guid idem, bool send = false, CancellationToken ct = default)
     {
         var proof = await Proof(); await using var db = Open(); var r = await Service(db).ConfirmarAsync(Actor, Merchant, prep, idem, proof, ct);
@@ -193,17 +197,32 @@ internal sealed class BrebDestinoOperacionKeyFake : IPassportKeyClient
 {
     private int calls;
     internal int Calls => calls;
+    private int automaticCalls, typedCalls;
+    internal int AutomaticCalls => automaticCalls;
+    internal int TypedCalls => typedCalls;
+    internal PassportKeyType AutomaticType = PassportKeyType.PHONE;
+    internal string? LastAutomaticValue;
     internal Func<DateTime> Now = () => DateTime.UtcNow;
     internal Func<PassportResolveKeyResponse, PassportResolveKeyResponse>? Alter;
     internal Func<CancellationToken, Task>? BeforeReturn;
     internal bool Fail;
-    public async Task<PassportResolveKeyResponse> ResolveKeyAsync(PassportResolveKeyRequest request, CancellationToken ct = default)
+    public Task<PassportResolveKeyResponse> ResolveKeyAsync(PassportResolveKeyRequest request, CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref typedCalls);
+        return Resolve(request.CustomerId,request.Key.KeyValue,request.Key.KeyType,ct);
+    }
+    public Task<PassportResolveKeyResponse> ResolveKeyValueAsync(PassportResolveKeyValueRequest request, CancellationToken ct = default)
+    {
+        Interlocked.Increment(ref automaticCalls);LastAutomaticValue=request.Key.KeyValue;
+        return Resolve(request.CustomerId,request.Key.KeyValue,AutomaticType,ct);
+    }
+    private async Task<PassportResolveKeyResponse> Resolve(string customer,string value,PassportKeyType type,CancellationToken ct)
     {
         Interlocked.Increment(ref calls); if (BeforeReturn is not null) await BeforeReturn(ct);
         if (Fail) throw new PassportTransportException("Synthetic resolve failure; no network.");
-        var response = new PassportResolveKeyResponse { Id = "synthetic-destination-" + Guid.NewGuid().ToString("N"), CustomerId = request.CustomerId,
+        var response = new PassportResolveKeyResponse { Id = "synthetic-destination-" + Guid.NewGuid().ToString("N"), CustomerId = customer,
             ExpiresAt = Now().AddMinutes(30).ToString("O"), ResolvedAt = Now().ToString("O"),
-            Key = new() { KeyType = request.Key.KeyType.ToString(), KeyValue = request.Key.KeyValue },
+            Key = new() { KeyType = type.ToString(), KeyValue = value },
             Owner = new() { IdentificationType = "CC", IdentificationNumber = "SYNTHETIC-BENEFICIARY", FirstName = "BENEFICIARIO SINTETICO" },
             Participant = new() { Name = "BANCO SINTETICO" }, Account = new() { AccountType = "SAVINGS", AccountNumber = "000000123456789" } };
         return Alter is null ? response : Alter(response);

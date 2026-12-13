@@ -7,6 +7,31 @@ namespace Xpay.Api.Services;
 
 internal static class BrebDestinoOperacionResolver
 {
+    internal static string NormalizarValorAutomatico(string? value)
+    {
+        var v=value?.Trim()??"";
+        // Preserve leading zeroes, @, + and casing for the directory lookup.
+        // No format classification: PHONE/ID/BCODE may overlap numerically.
+        if(v.Length is <1 or >Common.EmailNormalizador.LongitudMaxima||v.Any(c=>c<=' '||c>'~'))
+            throw new InvalidOperationException("Revisa el formato de la llave Bre-B.");
+        return v;
+    }
+
+    internal static PassportBrebDestinoOperacion ConstruirAutomatico(PassportResolveKeyResponse r,string value,
+        string customer,long actor,long wallet,string subject,long? merchant,decimal amount,DateTime now)
+    {
+        if(r is null||!string.Equals(r.CustomerId,customer,StringComparison.Ordinal))
+            throw new InvalidOperationException("No pudimos confirmar el destinatario de esta llave.");
+        if(r.Key is null||r.Key.KeyType is null
+            ||!Enum.GetNames<PassportKeyType>().Contains(r.Key.KeyType,StringComparer.Ordinal)
+            ||!Enum.TryParse<PassportKeyType>(r.Key.KeyType,out var t)||!Enum.IsDefined(t))
+            throw new InvalidOperationException("No pudimos confirmar el tipo de esta llave.");
+        // Only the provider chooses the type. Canonicalize the original input
+        // under that type and reuse all existing recipient/scope/expiry guards.
+        var normalized=Normalizar(r.Key.KeyType,NormalizarValorAutomatico(value)).Value;
+        return Construir(r,t,normalized,customer,actor,wallet,subject,merchant,amount,now);
+    }
+
     internal static (PassportKeyType Type,string Value) Normalizar(string? type,string? value)
     {
         if(string.IsNullOrWhiteSpace(type)||!Enum.GetNames<PassportKeyType>().Contains(type.Trim().ToUpperInvariant(),StringComparer.Ordinal)
