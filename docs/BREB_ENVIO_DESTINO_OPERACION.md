@@ -14,6 +14,30 @@ El titular confirma el envío con su PIN transaccional de seis dígitos.
 La consulta de una llave no reserva dinero ni realiza un pago. Cambiar la llave,
 el importe, la sesión o el comercio descarta la preparación anterior y el PIN.
 
+## Consulta sin escoger tipo
+
+Las pantallas personal y comercial solicitan sólo la llave y el importe. El
+servidor envía a Passport una consulta con `customer_id` y `key.key_value`,
+omitiendo completamente `key_type`; no envía `null` ni toma ID como valor
+predeterminado. El tipo se obtiene de la respuesta de Passport, junto con el
+destinatario que se presenta antes del PIN.
+
+No se clasifica un número por longitud o prefijo: un mismo formato puede
+corresponder a documento, celular o código comercial. Se conservan los ceros
+iniciales y caracteres de la llave. No se hacen consultas sucesivas por tipos ni
+se escoge silenciosamente un primer resultado alternativo. Si la respuesta trae
+un tipo desconocido, un valor diferente, un cliente distinto o datos incompletos
+de titular/entidad/cuenta/vigencia, no se crea una preparación.
+
+El request de preparación admite `keyType` opcional para mantener clientes
+anteriores con tipo explícito; esos requests conservan el chequeo de tipo y valor
+coincidentes. La consulta automática tiene un DTO separado para no modificar la
+obligación de tipo al registrar llaves. El envío continúa usando exclusivamente
+el `resolution_id` de la preparación confirmada, sin volver a decidir el destino.
+
+Contrato de Passport: [Resolver llave](https://docs.passportfintech.com/ES/resolver-llave-bre-b)
+y [Enviar pago](https://docs.passportfintech.com/EN/initiate-a-payment).
+
 ## Preparación y confirmación
 
 La preparación queda vinculada en el servidor al usuario que la solicitó, la
@@ -78,3 +102,10 @@ Las pruebas deben cubrir aislamiento entre usuarios y comercios, caducidad,
 cambios de destinatario, concurrencia, repetición de confirmaciones, respuesta
 perdida, bloqueos de permisos y conservación del saldo y ledger. El éxito de
 pruebas con proveedores sintéticos no acredita un pago bancario real.
+
+La actualización de consulta automática no necesita una migración ni cambios en
+permisos, parámetros del convenio o configuración financiera. Su validación
+incluye casos numéricos PHONE/ID con el mismo valor, BCODE/ID con ceros iniciales,
+respuestas incompletas, aislamiento, PIN incorrecto, caducidad y confirmación
+repetida. Los casos SQL nuevos se exigen en la base efímera de CI antes de
+publicar; no se ejecutan contra la base de producción.

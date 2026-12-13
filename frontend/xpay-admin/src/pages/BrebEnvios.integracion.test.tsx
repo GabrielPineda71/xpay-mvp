@@ -39,6 +39,24 @@ describe('Integración del envío Bre-B habilitado por servidor', () => {
     renderWallet(); await screen.findByRole('heading',{name:'Enviar a llave Bre-B'});
     expect(screen.getByLabelText('Llave del destinatario')).toBeInTheDocument();expect(screen.queryByRole('button',{name:'Registrar mi llave en Perfil'})).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
   });
+  it.each(['USUARIO', 'COMERCIO'])('el formulario de %s consulta una llave numérica sin selector y conserva titular y PIN', async tipo => {
+    const target = tipo === 'COMERCIO' ? '/api/breb/envios/comercios/7' : '/api/breb/envios/usuarios';
+    const preparation = { idPreparacion: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', monto: 5000, moneda: 'COP',
+      keyType: tipo === 'COMERCIO' ? 'BCODE' : 'ID', keyValueMasked: '***5678', titularNombreMasked: 'DESTINO ***',
+      entidadFinanciera: 'Banco de prueba', cuentaMasked: '***4321', vigenteHasta: new Date(Date.now()+300000).toISOString() };
+    api.post.mockResolvedValue({ success: true, data: preparation });
+    if(tipo === 'COMERCIO') render(<MiComercioPage />); else renderWallet();
+    const user=userEvent.setup();
+    await user.type(await screen.findByLabelText('Llave del destinatario'), '0012345678');
+    expect(screen.queryByLabelText('Tipo de llave')).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('Valor a enviar (COP)'), '5000');
+    await user.click(screen.getByRole('button',{name:'Validar destinatario'}));
+    await screen.findByText('DESTINO ***');
+    expect(screen.getByText('Banco de prueba')).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledExactlyOnceWith(target+'/preparar',{keyValue:'0012345678',monto:5000});
+    expect(await screen.findByLabelText('PIN transaccional de 6 dígitos')).toBeInTheDocument();
+    expect(screen.getByRole('button',{name:/Confirmar envío de/})).toBeDisabled();
+  });
   it('flag apagado conserva el carril anterior, sin hacer envíos nuevos', async () => {
     enabled=false;renderWallet();await screen.findByRole('button',{name:'Registrar mi llave en Perfil'});expect(screen.queryByRole('heading',{name:'Enviar a llave Bre-B'})).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
   });

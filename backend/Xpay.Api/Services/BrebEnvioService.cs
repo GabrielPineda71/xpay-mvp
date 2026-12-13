@@ -64,14 +64,20 @@ public sealed class BrebEnvioService(XpayDbContext db, IPassportKeyClient keys, 
         ExigirNuevo();ArgumentNullException.ThrowIfNull(request);
         if(request.Monto<=0||request.Monto>9999999999999999.99m||decimal.Round(request.Monto,2)!=request.Monto)
             throw new InvalidOperationException("El monto debe ser positivo y tener máximo dos decimales.");
-        var(t,value)=BrebDestinoOperacionResolver.Normalizar(request.KeyType,request.KeyValue);
+        var automatic=string.IsNullOrWhiteSpace(request.KeyType);
+        var typed=automatic?((PassportKeyType Type,string Value)?)null:BrebDestinoOperacionResolver.Normalizar(request.KeyType,request.KeyValue);
+        var value=typed?.Value??BrebDestinoOperacionResolver.NormalizarValorAutomatico(request.KeyValue);
         var source=await Fuente(actor,merchant,ct);
         var customer=config[PassportOptions.EnvOperationalCustomerId];
         if(string.IsNullOrWhiteSpace(customer))throw new PassportConfigurationException("La consulta de llaves no está disponible.");
         await Presupuesto(source,ct);
         ExigirNuevo();
-        var response=await keys.ResolveKeyAsync(new(customer,new(t,value)),ct);
-        var d=BrebDestinoOperacionResolver.Construir(response,t,value,customer,actor,source.Wallet,source.Kind,merchant,request.Monto,Now);
+        var response=automatic
+            ?await keys.ResolveKeyValueAsync(new(customer,new(value)),ct)
+            :await keys.ResolveKeyAsync(new(customer,new(typed!.Value.Type,value)),ct);
+        var d=automatic
+            ?BrebDestinoOperacionResolver.ConstruirAutomatico(response,value,customer,actor,source.Wallet,source.Kind,merchant,request.Monto,Now)
+            :BrebDestinoOperacionResolver.Construir(response,typed!.Value.Type,value,customer,actor,source.Wallet,source.Kind,merchant,request.Monto,Now);
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         try
         {

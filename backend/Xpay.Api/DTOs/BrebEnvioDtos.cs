@@ -2,7 +2,8 @@ namespace Xpay.Api.DTOs;
 
 public sealed class PrepararEnvioBrebRequest
 {
-    public string KeyType { get; set; } = "";
+    // Optional for sending. Older clients may still supply an explicit type.
+    public string? KeyType { get; set; }
     public string KeyValue { get; set; } = "";
     public decimal Monto { get; set; }
 }
