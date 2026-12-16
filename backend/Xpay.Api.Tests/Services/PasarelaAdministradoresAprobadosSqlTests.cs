@@ -138,10 +138,17 @@ public sealed class PasarelaAdministradoresAprobadosSqlTests
     {
         if (!PasarelaSqlFixture.Conexion(out var cs)) return;
         await using var f = new PasarelaSqlFixture(cs);
-        await f.SembrarAsync(); await f.HacerOperadorTipadoAsync(); EnableApprovedAdmins(f);
+        await f.SembrarAsync();
+        // The existing operational schema supports site administrators, but
+        // business invitations intentionally accept only merchant admins and
+        // cashiers. Exercise a legitimate legacy site admin without weakening
+        // that invitation constraint or fabricating an unsupported request.
+        if (role != "ADMIN_SEDE_COMERCIO") await f.HacerOperadorTipadoAsync();
+        EnableApprovedAdmins(f);
         await ChangeOperationalRole(f, role);
         await using var db = f.Abrir(); var scope = await f.Core(db).ResolverScopeAsync(f.Usuario);
         Assert.Equal(role, scope.RolComercio); Assert.Equal(f.Sede, scope.IdEstablecimiento);
+        Assert.Equal(role == "CAJERO", await db.AccesosNegocio.AnyAsync(x => x.IdUsuario == f.Usuario));
         Assert.False(f.Core(db).GatewayCompletoDisponible(scope));
         Assert.Throws<PasarelaNoDisponibleException>(() => f.Core(db).ExigirPuedeCrearCobros(scope));
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => f.Integracion(db).CrearAsync(f.Usuario,
@@ -407,6 +414,7 @@ public sealed class PasarelaAdministradoresAprobadosSqlTests
         await using var db = f.Abrir();
         await db.ComercioUsuarios.Where(x => x.IdUsuario == f.Usuario).ExecuteUpdateAsync(s => s
             .SetProperty(x => x.RolComercio, role).SetProperty(x => x.IdEstablecimiento, (long?)f.Sede));
+        if (role == "ADMIN_SEDE_COMERCIO") return; // Existing membership, not an invitation role.
         await db.AccesosNegocio.Where(x => x.IdUsuario == f.Usuario).ExecuteUpdateAsync(s => s.SetProperty(x => x.IdEstablecimiento, (long?)f.Sede));
         await db.ComercioUsuariosSolicitados.Where(x => x.IdUsuario == f.Usuario && x.IdComercioAliado == f.Aliado).ExecuteUpdateAsync(s => s
             .SetProperty(x => x.RolSolicitado, role).SetProperty(x => x.IdEstablecimiento, (long?)f.Sede));
