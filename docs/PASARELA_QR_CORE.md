@@ -7,11 +7,34 @@ tienda; no prueban la identidad del titular bancario que realizó el pago.
 
 ## Habilitación y alcance
 
-Crear un nuevo cobro o QR exige `XPAY_PASARELA_QR_ENABLED=true` y que el ID
-interno del comercio figure en `XPAY_PASARELA_COMERCIOS_HABILITADOS` (CSV de
-enteros positivos; ausente, vacío o malformado cierra el acceso). Esto permite
-autorizar el servicio nuevo por comercio sin habilitar todos los comercios de
-crédito. No modifica `PuedeGenerarQr` del producto QR interno anterior.
+Crear un nuevo cobro o QR exige `XPAY_PASARELA_QR_ENABLED=true`. La lista
+`XPAY_PASARELA_COMERCIOS_HABILITADOS` conserva sus IDs internos autorizados (CSV
+de enteros positivos; ausente, vacío o malformado cierra el acceso).
+
+Con `XPAY_PASARELA_ADMINISTRADORES_APROBADOS_ENABLED=true`, los administradores
+`ADMIN_COMERCIO` de comercios aprobados pueden administrar integraciones y emitir
+cobros aunque su ID no figure en esa lista. El valor debe ser exactamente `true`;
+ausente, `false` o inválido no amplía el acceso. La lista numérica debe seguir
+siendo válida. La política se aplica a administradores actuales y futuros sin
+asignar roles ni aprobar usuarios o comercios automáticamente. Se conservan correo
+confirmado, aprobación de cuenta de negocio, vínculo único activo, convenio
+vigente, comercio y Wallet propios activos, interruptor financiero y restricciones
+de pruebas privadas. `ADMIN_SEDE_COMERCIO` y `CAJERO` conservan la autorización
+explícita por ID y no reciben esta ampliación. No modifica `PuedeGenerarQr` del
+producto QR interno anterior.
+
+La misma política permite entregar notificaciones de pago a integraciones
+`ACTIVE` cuyo callback ya fue verificado y cuyo creador conserva un vínculo
+`ADMIN_COMERCIO` activo con ese mismo comercio y aliado. Se revalidan cuenta,
+correo, convenio, Wallet, sede y pago confirmado antes del envío firmado. No se
+crean credenciales ni se verifican callbacks automáticamente. La selección manual
+`XPAY_PASARELA_NOTIFICACIONES_INTEGRACIONES_HABILITADAS` conserva los GUID
+aprobados previamente; una lista no vacía malformada cierra toda entrega. Una
+lista vacía o ausente no selecciona destinos por sí sola: con el modo nuevo sólo
+entran las integraciones verificadas y administradores vigentes. Los interruptores
+de pasarela y notificaciones siguen siendo obligatorios. Reintentos conservan el
+mismo evento, cuerpo, firma, lease y acuse exacto; no vuelven a abonar dinero.
+
 Consultar cobros, comprobantes o QR ya emitidos sigue disponible con el alcance
 válido o token correcto aunque se cierre la emisión; cerrar el servicio no hace
 que un pago confirmado desaparezca ni que el cliente deba pagar otra vez.
@@ -74,6 +97,12 @@ interruptor financiero abierto y actor/alcance vigentes, y comparte los leases,
 cursores y enfriamientos anteriores. Sólo hace lecturas autenticadas; no emite
 otro QR ni modifica dinero. Si se cierra la emisión, el estado local existente
 sigue pudiendo consultarse mientras la recuperación automática queda pausada.
+La política de administradores aprobados incluye la recuperación de sus cobros
+en comercios fuera de la lista. El proceso conserva el vínculo histórico del
+creador y vuelve a comprobar su autorización actual; una revocación o cambio de
+rol envía la intención a revisión sin repetir su creación ni consultar el banco
+con un alcance revocado. Un vínculo eliminado no se reconstruye ni se sustituye
+por otro usuario.
 
 ## Checkout y estado final
 

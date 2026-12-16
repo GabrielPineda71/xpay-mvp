@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
+using Xpay.Api.Exceptions;
 
 namespace Xpay.Api.Services;
 
@@ -17,15 +18,23 @@ public sealed class ComercioPasarelaQrRecoveryWorker(XpayDbContext db,IConfigura
         long[] merchants;
         try{merchants=ComercioPasarelaCobrosService.ComerciosHabilitados(config);}
         catch(PasarelaNoDisponibleException){return 0;}
+        var approvedAdmins=ComercioPasarelaCobrosService.AdministradoresAprobadosHabilitados(config);
         var now=DateTime.UtcNow;var abandoned=now.AddSeconds(-90);
         var cobros=await db.PasarelaCobros.AsNoTracking()
-            .Where(c=>merchants.Contains(c.IdComercio)&&(c.Estado=="GENERATION_UNCERTAIN"||c.Estado=="CREATING"&&c.CreadoUtc<=abandoned)
+            // Historical membership bounds the new policy to the stored actor,
+            // merchant and ally. A revoked/changed membership is still selected
+            // for review, then revalidated below before any provider request.
+            .Where(c=>(merchants.Contains(c.IdComercio)||approvedAdmins&&db.ComercioUsuarios.Any(m=>
+                    m.IdUsuario==c.IdUsuarioCreador&&m.IdComercioExistente==c.IdComercio&&m.IdComercioAliado==c.IdComercioAliado))
+                &&(c.Estado=="GENERATION_UNCERTAIN"||c.Estado=="CREATING"&&c.CreadoUtc<=abandoned)
                 &&!db.PasarelaQrRecuperaciones.Any(r=>r.IdCobro==c.IdCobro
                     &&(r.Estado=="COMPLETE"||r.Estado=="REVIEW"||r.LeaseHastaUtc>now||r.ProximaConsultaUtc>now)))
             .OrderBy(c=>c.CreadoUtc).ThenBy(c=>c.IdCobro).Take(MaximoPorCiclo)
             .Select(c=>new Candidate(c.IdCobro,false,c.IdUsuarioCreador,c.IdComercio,c.IdComercioAliado,c.IdEstablecimiento,c.CreadoUtc)).ToListAsync(ct);
         var fijos=await db.PasarelaQrsFijos.AsNoTracking()
-            .Where(f=>merchants.Contains(f.IdComercio)&&(f.Estado=="GENERATION_UNCERTAIN"||f.Estado=="CREATING"&&f.CreadoUtc<=abandoned)
+            .Where(f=>(merchants.Contains(f.IdComercio)||approvedAdmins&&db.ComercioUsuarios.Any(m=>
+                    m.IdUsuario==f.IdUsuarioCreador&&m.IdComercioExistente==f.IdComercio&&m.IdComercioAliado==f.IdComercioAliado))
+                &&(f.Estado=="GENERATION_UNCERTAIN"||f.Estado=="CREATING"&&f.CreadoUtc<=abandoned)
                 &&!db.PasarelaQrRecuperaciones.Any(r=>r.IdQrFijo==f.IdQrFijo
                     &&(r.Estado=="COMPLETE"||r.Estado=="REVIEW"||r.LeaseHastaUtc>now||r.ProximaConsultaUtc>now)))
             .OrderBy(f=>f.CreadoUtc).ThenBy(f=>f.IdQrFijo).Take(MaximoPorCiclo)
@@ -42,6 +51,10 @@ public sealed class ComercioPasarelaQrRecoveryWorker(XpayDbContext db,IConfigura
                 if(scope.IdComercioExistente!=candidate.Merchant||scope.IdComercioAliado!=candidate.Ally
                     ||scope.RolComercio!="ADMIN_COMERCIO"&&scope.IdEstablecimiento!=candidate.Location)
                 {await MarcarScopeReviewAsync(candidate,ct);continue;}
+                // The new policy does not authorize a cashier/site admin. Mark
+                // a changed creator for review instead of starving later rows.
+                if(!merchants.Contains(candidate.Merchant)&&approvedAdmins&&scope.RolComercio!="ADMIN_COMERCIO")
+                {await MarcarScopeReviewAsync(candidate,ct);continue;}
                 core.ExigirPuedeCrearCobros(scope);
                 if(!control.EstaHabilitado())break;
                 attempts++;
@@ -49,6 +62,7 @@ public sealed class ComercioPasarelaQrRecoveryWorker(XpayDbContext db,IConfigura
             }
             catch(OperationCanceledException)when(ct.IsCancellationRequested){throw;}
             catch(UnauthorizedAccessException){await MarcarScopeReviewAsync(candidate,ct);}
+            catch(ScopeComercioAmbiguoException){await MarcarScopeReviewAsync(candidate,ct);}
             catch(Exception ex)
             {
                 // No body, key, QR data, checkout token or buyer data in logs.
