@@ -56,13 +56,19 @@ public sealed class PasarelaNotificacionWorker(XpayDbContext db, PasarelaIntegra
     public async Task<int> EjecutarLoteAsync(CancellationToken ct)
     {
         if (!Enabled(configuration[PasarelaIntegracionService.FeatureFlag]) || !Enabled(configuration[WorkerFlag])) return 0;
+        // A malformed manual list closes every path, including the new policy.
+        if(!PasarelaNotificacionDeliveryPolicy.ExplicitSelectionIsValid(configuration))return 0;
         var allowed = PasarelaNotificacionDeliveryPolicy.AllowedIds(configuration, environment);
-        if (allowed is { Length: 0 }) return 0;
+        var approvedAdmins=ComercioPasarelaCobrosService.AdministradoresAprobadosHabilitados(configuration);
+        if (allowed is { Length: 0 } && !approvedAdmins) return 0;
         var now = DateTime.UtcNow;
         var candidates = db.PasarelaNotificaciones.AsNoTracking().Where(x => x.Estado == "PENDING"
             && x.ProximoIntentoUtc <= now && (x.LeaseHastaUtc == null || x.LeaseHastaUtc < now));
         if (allowed is not null)
-            candidates = candidates.Where(x => db.PasarelaIntegraciones.Any(i => i.IdIntegracion == x.IdIntegracion && allowed.Contains(i.IdPublico)));
+            candidates = candidates.Where(x => db.PasarelaIntegraciones.Any(i => i.IdIntegracion == x.IdIntegracion
+                && (allowed.Contains(i.IdPublico) || approvedAdmins && i.Estado=="ACTIVE" && i.FechaVerificacionUtc!=null
+                    && db.ComercioUsuarios.Any(m=>m.IdUsuario==i.IdActorUsuario && m.IdComercioExistente==i.IdComercio
+                        && m.IdComercioAliado==i.IdComercioAliado && m.Estado=="ACTIVO" && m.RolComercio=="ADMIN_COMERCIO"))));
         var ids = await candidates
             .OrderBy(x => x.ProximoIntentoUtc).Select(x => x.IdNotificacion).Take(10).ToListAsync(ct);
         var delivered = 0;
@@ -83,7 +89,14 @@ public sealed class PasarelaNotificacionWorker(XpayDbContext db, PasarelaIntegra
             try
             {
                 var integration = await db.PasarelaIntegraciones.AsNoTracking().SingleAsync(x => x.IdIntegracion == row.IdIntegracion, ct);
-                if (allowed is not null && !allowed.Contains(integration.IdPublico)) failure = "INTEGRATION_NOT_SELECTED";
+                // Recheck the selected row after taking its lease. Verified
+                // callback ownership never comes from the stored event payload.
+                var selected=allowed is null || allowed.Contains(integration.IdPublico);
+                if(!selected && approvedAdmins && integration.Estado=="ACTIVE" && integration.FechaVerificacionUtc!=null)
+                    selected=await db.ComercioUsuarios.AnyAsync(m=>m.IdUsuario==integration.IdActorUsuario
+                        && m.IdComercioExistente==integration.IdComercio && m.IdComercioAliado==integration.IdComercioAliado
+                        && m.Estado=="ACTIVO" && m.RolComercio=="ADMIN_COMERCIO",ct);
+                if (!selected) failure = "INTEGRATION_NOT_SELECTED";
                 else if (!await integrations.PuedeEntregarAsync(integration, ct)) failure = "INTEGRATION_UNAVAILABLE";
                 else
                 {

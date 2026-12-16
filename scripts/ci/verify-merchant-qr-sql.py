@@ -30,6 +30,7 @@ REQUIRED = {
     "PasarelaRecuperacionQrSqlTests": 6,
     "PasarelaPosSqlTests": 4,
     "PasarelaAccesoNegocioSqlTests": 5,
+    "PasarelaAdministradoresAprobadosSqlTests": 20,
     "PasarelaActualizacionSqlTests": 9,
     "PasarelaNotificacionDeliverySqlTests": 4,
     "PrivatePilotTienda.PrivatePilotSqlTests": 11,

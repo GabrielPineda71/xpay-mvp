@@ -24,6 +24,7 @@ public sealed class ComercioPasarelaCobrosService(
     ILogger<ComercioPasarelaCobrosService> logger, ComercioPasarelaQrRecoveryService? recovery=null)
 {
     public const string FeatureFlag = "XPAY_PASARELA_QR_ENABLED";
+    public const string AdministradoresAprobadosFlag = "XPAY_PASARELA_ADMINISTRADORES_APROBADOS_ENABLED";
     public const string MontoMaximoFlag = "XPAY_PASARELA_MONTO_MAXIMO_COP";
     public const string QrFijoFlag = "XPAY_PASARELA_QR_FIJO_ENABLED";
     public const decimal Maximo = 9999999999999999.99m;
@@ -40,7 +41,7 @@ public sealed class ComercioPasarelaCobrosService(
         _ = MontoMaximoConfigurado(config);
         if (scope.RolComercio is not ("ADMIN_COMERCIO" or "ADMIN_SEDE_COMERCIO" or "CAJERO"))
             throw new UnauthorizedAccessException("Tu perfil no permite crear cobros.");
-        ExigirComercioHabilitado(scope.IdComercioExistente);
+        ExigirComercioHabilitado(scope);
     }
 
     public void ExigirPuedeConfigurarIntegracion(ComercioScope scope)
@@ -61,10 +62,19 @@ public sealed class ComercioPasarelaCobrosService(
         if (!bool.TryParse(config[QrFijoFlag], out var enabled) || !enabled) throw new PasarelaNoDisponibleException();
     }
 
-    private void ExigirComercioHabilitado(long? comercio)
+    private void ExigirComercioHabilitado(ComercioScope scope)
     {
-        if(!ComerciosHabilitados(config).Any(x=>x==comercio))throw new PasarelaNoDisponibleException();
+        // A valid numeric allowlist remains mandatory. The optional policy only
+        // extends a currently revalidated ADMIN_COMERCIO scope; it never grants
+        // a role, approves an account or changes the legacy POS permissions.
+        var merchants=ComerciosHabilitados(config);
+        if(scope.IdComercioExistente is >0 && (merchants.Contains(scope.IdComercioExistente.Value)
+            || AdministradoresAprobadosHabilitados(config) && scope.RolComercio=="ADMIN_COMERCIO"))return;
+        throw new PasarelaNoDisponibleException();
     }
+
+    internal static bool AdministradoresAprobadosHabilitados(IConfiguration configuration) =>
+        string.Equals(configuration[AdministradoresAprobadosFlag],"true",StringComparison.Ordinal);
 
     internal static long[] ComerciosHabilitados(IConfiguration configuration)
     {
