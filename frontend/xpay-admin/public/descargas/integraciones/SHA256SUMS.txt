@@ -1,0 +1,3 @@
+65943ef64ba655ad240ee50644f4141d6e739757f51d4ca43fa8a581da8fdb76  Kit_XPAY_Universal_v1.0.2.zip
+5170c84bdd74ea28bc87f113de7e07fca319b47a63f9f8f2d03744158f21152a  xpay-qr-1.0.0.zip
+67a1ebeb56386dacd3580f5ed76c65cd59ce0c66010ae96fde6eeee208448c87  Kit_XPAY_WooCommerce_v1.0.0.zip

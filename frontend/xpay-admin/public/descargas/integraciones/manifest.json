@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "files": [
+    {
+      "kind": "universal",
+      "name": "Kit_XPAY_Universal_v1.0.2.zip",
+      "version": "1.0.2",
+      "bytes": 159370,
+      "sha256": "65943ef64ba655ad240ee50644f4141d6e739757f51d4ca43fa8a581da8fdb76",
+      "contentType": "application/zip",
+      "serverVersion": "1.0.2",
+      "browserVersion": "1.0.0"
+    },
+    {
+      "kind": "woocommerce-plugin",
+      "name": "xpay-qr-1.0.0.zip",
+      "version": "1.0.0",
+      "bytes": 39308,
+      "sha256": "5170c84bdd74ea28bc87f113de7e07fca319b47a63f9f8f2d03744158f21152a",
+      "contentType": "application/zip"
+    },
+    {
+      "kind": "woocommerce-kit",
+      "name": "Kit_XPAY_WooCommerce_v1.0.0.zip",
+      "version": "1.0.0",
+      "bytes": 47637,
+      "sha256": "67a1ebeb56386dacd3580f5ed76c65cd59ce0c66010ae96fde6eeee208448c87",
+      "contentType": "application/zip"
+    }
+  ]
+}
