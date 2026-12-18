@@ -90,6 +90,24 @@ function IntegracionesSesion({ user, idComercio }: { user: AuthUser; idComercio?
         ? <Identificador titulo="ID del comercio" valor={String(idComercio)} />
         : <p role="alert" className="pasarela-error">No pudimos confirmar el ID del comercio. Actualiza la página.</p>}
     </section>
+    <section aria-labelledby="descargas-integraciones-titulo">
+      <h2 id="descargas-integraciones-titulo">Descargas para tu tienda</h2>
+      <div className="pasarela-grid">
+        <article className="pasarela-panel">
+          <h3>React, Lovable y otras plataformas</h3>
+          <p>Código y guía para que tu desarrollador conecte el checkout.</p>
+          <a className="pasarela-btn" href="/descargas/integraciones/Kit_XPAY_Universal_v1.0.2.zip" download="Kit_XPAY_Universal_v1.0.2.zip">Descargar kit universal 1.0.2</a>
+        </article>
+        <article className="pasarela-panel">
+          <h3>WooCommerce</h3>
+          <p>Instala el plugin en WordPress o descarga el kit completo con la guía.</p>
+          <div className="pasarela-actions">
+            <a className="pasarela-btn" href="/descargas/integraciones/xpay-qr-1.0.0.zip" download="xpay-qr-1.0.0.zip">Descargar plugin WooCommerce 1.0.0</a>
+            <a className="pasarela-btn pasarela-btn--secondary" href="/descargas/integraciones/Kit_XPAY_WooCommerce_v1.0.0.zip" download="Kit_XPAY_WooCommerce_v1.0.0.zip">Guía y kit completo de WooCommerce 1.0.0</a>
+          </div>
+        </article>
+      </div>
+    </section>
     <p className="pasarela-notice">Entrega estas credenciales sólo a tu desarrollador para configurarlas en el servidor de la tienda. No deben incluirse en React, JavaScript del navegador ni aplicaciones móviles.</p>
     {error && <p role="alert" className="pasarela-error">{error}</p>}{mensaje && <p role="status" className="pasarela-notice">{mensaje}</p>}
     {creacionIncierta && <section className="pasarela-panel"><h2>Confirma la integración creada</h2><p>Se perdió la respuesta. Actualiza la lista y revisa si la integración ya existe antes de crear otra. Las credenciales perdidas no pueden volver a mostrarse.</p>
