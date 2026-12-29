@@ -124,7 +124,14 @@ export function AdminAutorizacionesAnticipoPage() {
   function manejarTeclado(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape') { event.preventDefault(); cerrar(); return; }
     if (event.key !== 'Tab') return;
-    const controles = [...(dialogoRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),a[href],select:not(:disabled),[tabindex="0"]') ?? [])];
+    // Keyboard navigation follows DOM order, including when a selector adapter
+    // returns the matching controls grouped by selector rather than document.
+    const controles = [...(dialogoRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),a[href],select:not(:disabled),[tabindex="0"]') ?? [])]
+      .sort((a, b) => {
+        const posicion = a.compareDocumentPosition(b);
+        return posicion & Node.DOCUMENT_POSITION_FOLLOWING ? -1
+          : posicion & Node.DOCUMENT_POSITION_PRECEDING ? 1 : 0;
+      });
     if (!controles.length) { event.preventDefault(); return; }
     const indice = controles.indexOf(document.activeElement as HTMLElement);
     if (indice < 0 || (!event.shiftKey && indice === controles.length - 1) || (event.shiftKey && indice === 0)) {
