@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext.tsx';
 import { useTesoreriaDisponible } from '../hooks/useTesoreriaDisponible.ts';
 import { calcularGastoTesoreria, consultarCuentaTesoreria, MAX_LINEAS_TESORERIA, prepararLineasTesoreria, tieneAccesoTesoreria,
@@ -17,6 +17,7 @@ import { fmtDate, fmtMoney } from '../utils.ts';
 import './AdminTesoreriaPage.css';
 import { TesoreriaAportesSection } from '../components/TesoreriaAportesSection.tsx';
 import { TesoreriaRespaldoSection } from '../components/TesoreriaRespaldoSection.tsx';
+import { TesoreriaAccesoPropioSection } from '../components/TesoreriaAccesoPropioSection.tsx';
 
 const lineaVacia = (): TesoreriaLineaFormulario => ({ concepto: '', base: '', impuestos: '0', retenciones: '0' });
 const dinero = (importe: number | null) => importe === null ? 'No informado' : `${fmtMoney(importe)} COP`;
@@ -24,7 +25,16 @@ const dinero = (importe: number | null) => importe === null ? 'No informado' : `
 export function AdminTesoreriaPage() {
   const { user } = useAuth();
   if (!tieneAccesoTesoreria(user)) return <p role="alert">No tienes acceso a esta sección.</p>;
-  return <TesoreriaPreparacion key={`${user.idUsuario}:${user.token}`} actor={user} />;
+  return <TesoreriaConAccesoPropio key={`${user.idUsuario}:${user.token}`} actor={user} />;
+}
+
+function TesoreriaConAccesoPropio({ actor }: { actor: ActorTesoreria }) {
+  const [revision, setRevision] = useState(0);
+  const refrescar = useCallback(() => setRevision(actual => actual + 1), []);
+  // Keep the own-account forms mounted while refreshing protected queries.
+  // Pending financial UUIDs continue to be recovered from their journals.
+  return <><TesoreriaAccesoPropioSection onActualizado={refrescar} />
+    <TesoreriaPreparacion key={revision} actor={actor} /></>;
 }
 
 function TesoreriaPreparacion({ actor }: { actor: ActorTesoreria }) {
