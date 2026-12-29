@@ -18,7 +18,7 @@ REQUIRED = {
     "TesoreriaContabilidadPagoSqlTests": 6,
     "TesoreriaCoberturaConcurrenciaSqlTests": 2,
     "TesoreriaRecuperacionSqlTests": 3,
-    "TesoreriaAporteSqlTests": 12,
+    "TesoreriaAporteSqlTests": 13,
     "TesoreriaFlujosActivosSqlTests": 16,
     "TesoreriaPasarelaActivaSqlTests": 1,
     "TesoreriaProteccionSqlTests": 8,
