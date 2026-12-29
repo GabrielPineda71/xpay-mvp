@@ -164,8 +164,14 @@ public sealed class TesoreriaAporteSqlTests
             var role=await db.Roles.SingleAsync(x=>x.Codigo=="SUPERUSUARIO"&&x.Estado=="ACTIVO");db.UsuarioRoles.Add(new(){IdUsuario=u.IdUsuario,IdRol=role.IdRol,Estado="ACTIVO",FechaAsignacion=now});
             db.PinesTransaccionales.Add(new(){IdUsuario=u.IdUsuario,PinHash=BCrypt.Net.BCrypt.HashPassword("258014"),LongitudPin=6,Estado=EstadosPin.Activo,FechaCreacion=now});
             var row=new WalletRecargaBrebInbox{PassportPaymentId=f.Payment,PassportAccountId=Account,Valor=f.Amount,Moneda="COP",Direccion="INBOUND",EstadoPassport="SETTLED",Estado="REQUIERE_REVISION",Motivo="SIN_REFERENCIA",Fuente=WalletRecargaBrebInboxService.Consulta,FechaUltimaConsulta=now,FechaCreacion=now,FechaActualizacion=now};
-            db.WalletRecargasBrebInbox.Add(row);await db.SaveChangesAsync();await db.Entry(row).ReloadAsync();
-            f.Case=row.IdInbox;f.Hash=WalletRecargaBrebInboxService.CalcularHuellaRevision(row);f.Provider.Payment=f.Payment;f.Provider.Amount=f.Amount;return f;
+            db.WalletRecargasBrebInbox.Add(row);await db.SaveChangesAsync();
+            f.Case=row.IdInbox;
+            // Use the same fresh persisted snapshot returned to the browser.
+            // Reload can retain a numerically equal decimal with its original
+            // scale, which is not the serialized database representation.
+            var snapshot=await f.Service(db).CasoAsync(f.Actor,f.Case,default);
+            Assert.True(snapshot.PuedeRegistrar);Assert.Equal(f.Amount,snapshot.Valor);
+            f.Hash=snapshot.HuellaRevision;f.Provider.Payment=f.Payment;f.Provider.Amount=f.Amount;return f;
         }
     }
     private sealed class Provider:IPassportPaymentClient

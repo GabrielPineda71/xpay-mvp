@@ -65,7 +65,7 @@ tax AS (
    AND TRY_CONVERT(uniqueidentifier,JSON_VALUE(ev.payload_sanitized_json,'$.account_id'))=@AccountId
    AND TRY_CONVERT(decimal(18,2),JSON_VALUE(ev.payload_sanitized_json,'$.amount_value'))=l.monto_total
    AND JSON_VALUE(ev.payload_sanitized_json,'$.amount_currency')='COP')
-  OR EXISTS(SELECT 1 FROM dbo.auditorias a WHERE a.modulo='LIBRANZA' AND a.accion='LIBRANZA_RECAUDO_CONCILIAR_PASSPORT'
+  OR EXISTS(SELECT 1 FROM dbo.auditoria a WHERE a.modulo='LIBRANZA' AND a.accion='LIBRANZA_RECAUDO_CONCILIAR_PASSPORT'
    AND a.entidad='libranza_lotes_recaudo' AND a.id_entidad=CONVERT(nvarchar(30),l.id_lote) AND ISJSON(a.valor_nuevo)=1
    AND JSON_VALUE(a.valor_nuevo,'$.origen')='CONSULTA_PASSPORT'
    AND JSON_VALUE(a.valor_nuevo,'$.paymentId')=l.passport_payment_id
