@@ -139,6 +139,7 @@ public sealed class WalletRecargaBrebInboxService(XpayDbContext db,IConfiguratio
     }
     private async Task<bool> EsOtroProducto(WalletRecargaBrebInbox row,CancellationToken ct)=>
         await ownership.EsReferenciaPasarelaAsync(row.ReferenciaQr,row.PassportPaymentId,ct)
+        ||await db.PassportInboundAsignaciones.AsNoTracking().AnyAsync(x=>x.PassportPaymentId==row.PassportPaymentId&&x.Producto==PassportInboundOwnershipService.TesoreriaAporte,ct)
         ||await db.LibranzaLotesRecaudo.AsNoTracking().AnyAsync(x=>x.PassportPaymentId==row.PassportPaymentId||row.ReferenciaQr!=null&&x.ReferenciaPublica==row.ReferenciaQr,ct);
     private bool PruebaCompleta(WalletRecargaBrebInbox r)=>r.PassportAccountId==CuentaConfigurada()&&r.Direccion=="INBOUND"&&r.EstadoPassport=="SETTLED"&&r.Moneda=="COP"&&r.Valor is >0 and <=Maximo&&decimal.Round(r.Valor.Value,2)==r.Valor&&r.Motivo is not ("DATOS_INCOMPLETOS" or "PAGO_NO_LIQUIDADO");
 

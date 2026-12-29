@@ -13,6 +13,7 @@ public sealed class PassportInboundOwnershipService(XpayDbContext db)
     public const string Libranza = "LIBRANZA";
     public const string Cobro = "PASARELA_COBRO";
     public const string Fijo = "PASARELA_FIJO";
+    public const string TesoreriaAporte = "TESORERIA_APORTE";
 
     public static string Canonical(string value) => Guid.TryParse(value, out var id) && id != Guid.Empty
         ? id.ToString("D") : throw new ArgumentException("Identificador bancario inválido.");
@@ -29,7 +30,7 @@ public sealed class PassportInboundOwnershipService(XpayDbContext db)
         CancellationToken ct = default)
     {
         paymentId = Canonical(paymentId);
-        if (idRecurso <= 0 || producto is not (Recarga or Libranza or Cobro or Fijo))
+        if (idRecurso <= 0 || producto is not (Recarga or Libranza or Cobro or Fijo or TesoreriaAporte))
             throw new ArgumentException("La propiedad del pago no es válida.");
         await LockAsync(paymentId, ct);
         var owner = await db.PassportInboundAsignaciones.SingleOrDefaultAsync(x => x.PassportPaymentId == paymentId, ct);

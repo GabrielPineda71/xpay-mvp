@@ -37,3 +37,15 @@
 .tesoreria-total { padding: 14px; border-radius: 8px; background: #edf7f2; }
 @media (max-width: 800px) { .tesoreria-linea-fields { grid-template-columns: repeat(3, minmax(0, 1fr)); } .tesoreria-concepto { grid-column: 1 / -1; } }
 @media (max-width: 540px) { .tesoreria-card { padding: 16px; } .tesoreria-section-heading { flex-direction: column; gap: 4px; } .tesoreria-metrics, .tesoreria-totales, .tesoreria-linea-fields { grid-template-columns: 1fr; } .tesoreria-actions { flex-direction: column; } }
+.tesoreria-declaracion-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 18px; }
+.tesoreria-nota { grid-column: 1 / -1; }
+.tesoreria-page select { box-sizing: border-box; width: 100%; padding: 10px 11px; border: 1px solid #9eb9b0; border-radius: 6px; background: #fff; color: #16322d; font: inherit; }
+.tesoreria-page select:focus-visible { outline: 3px solid #66bcb1; outline-offset: 2px; }
+.tesoreria-page fieldset:disabled { opacity: .7; }
+.tesoreria-gasto { margin-top: 24px; border-top: 1px solid #dbe6e2; padding-top: 16px; }
+.tesoreria-detalle { line-height: 1.8; padding-left: 20px; }
+.tesoreria-destino { padding: 18px; border: 1px solid #dbe6e2; border-radius: 8px; margin: 20px 0; }
+.tesoreria-destino > label { max-width: 36rem; margin-bottom: 12px; }
+.tesoreria-page .tesoreria-checkbox { flex-direction: row; align-items: center; gap: 10px; margin: 18px 0; }
+.tesoreria-page .tesoreria-checkbox input { width: 20px; height: 20px; flex-shrink: 0; }
+@media (max-width: 800px) { .tesoreria-declaracion-fields { grid-template-columns: 1fr; } }

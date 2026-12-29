@@ -403,6 +403,13 @@ OPEN pasarela_checks;
 FETCH NEXT FROM pasarela_checks INTO @expected_table,@expected_name,@expected_expression;
 WHILE @@FETCH_STATUS=0
 BEGIN
+ -- Migration 073 adds one explicitly owned company-inflow product. Its
+ -- receipt table and immutable trigger must exist before accepting the
+ -- upgraded, exact expression on re-entry; arbitrary products remain invalid.
+ IF @expected_table=N'passport_inbound_asignaciones' AND @expected_name=N'ck_passport_inbound_owner'
+   AND OBJECT_ID('dbo.tesoreria_aportes','U') IS NOT NULL
+   AND EXISTS(SELECT 1 FROM sys.triggers WHERE object_id=OBJECT_ID('dbo.TR_tes_aporte_inmutable') AND parent_id=OBJECT_ID('dbo.tesoreria_aportes') AND is_disabled=0)
+   SET @expected_expression=N'producto IN (''WALLET_PERSONA'',''LIBRANZA'',''PASARELA_COBRO'',''PASARELA_FIJO'',''TESORERIA_APORTE'') AND id_recurso>0';
  -- The temp table is created, inspected and dropped in the SAME dynamic scope.
  -- No constraint name is supplied: concurrent sessions cannot collide in tempdb.
  SET @check_ddl=N'SELECT TOP(0) * INTO #xpay_pasarela_check_063 FROM dbo.'+QUOTENAME(@expected_table)+N';'

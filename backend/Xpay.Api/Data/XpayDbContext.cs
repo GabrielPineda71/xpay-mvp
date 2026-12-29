@@ -123,6 +123,8 @@ public partial class XpayDbContext : DbContext
         ConfigurarPasarela(modelBuilder);
         ConfigurarPasarelaIntegraciones(modelBuilder);
         ConfigurarComercioTarifas(modelBuilder);
+        ConfigurarTesoreria(modelBuilder);
+        ConfigurarTesoreriaAportes(modelBuilder);
         modelBuilder.Entity<WalletPreparacion>(e =>
         {
             e.ToTable("wallet_preparaciones"); e.HasKey(x => x.IdUsuario);

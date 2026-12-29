@@ -11,6 +11,7 @@ permissions:
 
 env:
   XPAY_CONTINUIDAD_QA_TESTS: "true"
+  XPAY_QA_SQL_REQUIRED: "true"
   ASPNETCORE_ENVIRONMENT: QA
   DOTNET_ENVIRONMENT: QA
   MIDECISOR_PRODUCTION_ENABLED: "false"
@@ -65,6 +66,7 @@ jobs:
           {
             printf 'XPAY_QA_SQL_PASSWORD=%s\n' "$qa_sql_secret"
             printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_CONTINUIDAD_QA;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
+            printf 'ConnectionStrings__TesoreriaConnection=Server=127.0.0.1,1433;Database=XPAY_CONTINUIDAD_QA_TESORERIA;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
           } >> "$GITHUB_ENV"
           export SQLCMDPASSWORD="$qa_sql_secret"
           qa_ready=false
@@ -81,6 +83,11 @@ jobs:
       - name: Crear esquema y fixture sintetico en SQL local efimero
         id: schema
         run: bash scripts/ci/continuidad-financiera-qa-sql.sh
+
+      - name: Preparar catalogo aislado para proteccion persistente de Tesoreria
+        run: |
+          python3 -m unittest discover -s scripts/ci -p test_tesoreria_sql_isolada.py -v
+          bash scripts/ci/tesoreria-sql-isolada.sh
 
       - name: Restaurar y compilar proyecto de pruebas
         id: build

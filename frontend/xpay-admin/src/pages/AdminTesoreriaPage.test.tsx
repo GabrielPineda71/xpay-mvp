@@ -21,6 +21,7 @@ const actor: AuthUser = { idUsuario: 951, idPersona: 952, usuario: 'admin.sintet
   roles: ['ADMIN_XPAY'], token: 'synthetic-session-treasury', requiereCambioClave: false };
 const cuenta = { cuenta: { saldoDisponible: 900000, saldoPendiente: 10000, currency: 'COP',
   consultadoEnUtc: '2026-01-02T12:00:00Z', estado: 'ACTIVE' }, disponibleParaGastos: null, estado: 'CONCILIACION_PENDIENTE' };
+const presupuesto = { idCuentaOperativa: 901, version: 0, topeSolicitado: 0, fondosAsignados: 0, reservasBrutasActivas: 0, netoLiquidado: 0, retencionesPendientes: 0, disponiblePresupuesto: 0, moneda: 'COP', modo: 'DECLARACION_ADMINISTRADOR', asignacionHabilitada: false, motivoBloqueo: 'COBERTURA_PENDIENTE' };
 const calculo: TesoreriaCalculo = { moneda: 'COP', lineas: [{ concepto: 'Servicio sintético', base: 100000,
   impuestos: 19000, retenciones: 4000, bruto: 119000, neto: 115000 }], totalBase: 100000,
   totalImpuestos: 19000, totalRetenciones: 4000, netoProveedor: 115000, reservaBruta: 119000 };
@@ -43,6 +44,7 @@ function total(etiqueta: string) { return screen.getByText(etiqueta).nextElement
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); sessionStorage.clear(); sesion({ ...actor, roles: [...actor.roles] });
   vi.mocked(get).mockImplementation(async ruta => {
+    if (ruta === base + '/presupuesto') return respuesta(presupuesto) as never;
     if (ruta === base + '/config') return respuesta({ habilitada: true, pagosHabilitados: false }) as never;
     if (ruta === base + '/cuenta') return respuesta(cuenta) as never;
     throw new Error('Consulta inesperada en prueba: ' + ruta);
@@ -64,8 +66,8 @@ describe('Preparación de Tesorería XPAY', () => {
     expect(get).toHaveBeenCalledExactlyOnceWith(base + '/config');
     expect(screen.queryByRole('button', { name: 'Calcular gasto' })).not.toBeInTheDocument();
   });
-  it('un error o configuración que contradice el bloqueo de pagos no abre la página', async () => {
-    vi.mocked(get).mockResolvedValue(respuesta({ habilitada: true, pagosHabilitados: true }) as never);
+  it('una configuración sin indicador de pagos válido no abre la página', async () => {
+    vi.mocked(get).mockResolvedValue(respuesta({ habilitada: true, pagosHabilitados: 'true' }) as never);
     render(<AdminTesoreriaPage />);
     await screen.findByRole('alert');
     expect(get).toHaveBeenCalledTimes(1); expect(post).not.toHaveBeenCalled();
@@ -87,12 +89,12 @@ describe('Preparación de Tesorería XPAY', () => {
     await screen.findByText('ACTIVE');
     expect(total('Saldo disponible en banco')).toHaveTextContent('$ 900.000 COP');
     expect(total('Saldo pendiente en banco')).toHaveTextContent('$ 10.000 COP');
-    expect(screen.getByText('Fondos disponibles para gastos: Pendiente de conciliación')).toBeInTheDocument();
+    expect(screen.getByText('Saldo bancario informativo')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /enviar|pagar|confirmar pago/i })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/PIN/i)).not.toBeInTheDocument(); expect(post).not.toHaveBeenCalled();
   });
   it('un saldo desconocido permanece sin informar y nunca aparece como cero', async () => {
-    vi.mocked(get).mockImplementation(async ruta => respuesta(ruta.endsWith('/config')
+    vi.mocked(get).mockImplementation(async ruta => ruta.endsWith('/presupuesto') ? respuesta(presupuesto) as never : respuesta(ruta.endsWith('/config')
       ? { habilitada: true, pagosHabilitados: false }
       : { ...cuenta, cuenta: { ...cuenta.cuenta, saldoDisponible: null, saldoPendiente: null } }) as never);
     render(<AdminTesoreriaPage />); await screen.findByText('ACTIVE');
@@ -101,24 +103,25 @@ describe('Preparación de Tesorería XPAY', () => {
   });
   it('un fallo bancario conserva el estado pendiente y permite reconsultar sin datos inventados', async () => {
     vi.mocked(get).mockImplementation(async ruta => {
+    if (ruta === base + '/presupuesto') return respuesta(presupuesto) as never;
       if (ruta.endsWith('/config')) return respuesta({ habilitada: true, pagosHabilitados: false }) as never;
       throw new Error('Banco no disponible en prueba');
     });
     render(<AdminTesoreriaPage />); await screen.findByText('Banco no disponible en prueba');
-    expect(screen.getByText('Fondos disponibles para gastos: Pendiente de conciliación')).toBeInTheDocument();
+    expect(screen.getByText('Saldo bancario informativo')).toBeInTheDocument();
     expect(screen.queryByText('Saldo disponible en banco')).not.toBeInTheDocument();
     vi.mocked(get).mockResolvedValue(respuesta(cuenta) as never);
     await userEvent.click(screen.getByRole('button', { name: 'Actualizar consulta' }));
     await screen.findByText('ACTIVE'); expect(post).not.toHaveBeenCalled();
   });
   it('no presenta importes bancarios cuando la moneda o la disponibilidad de gastos son contradictorias', async () => {
-    vi.mocked(get).mockImplementation(async ruta => respuesta(ruta.endsWith('/config')
+    vi.mocked(get).mockImplementation(async ruta => ruta.endsWith('/presupuesto') ? respuesta(presupuesto) as never : respuesta(ruta.endsWith('/config')
       ? { habilitada: true, pagosHabilitados: false }
       : { ...cuenta, cuenta: { ...cuenta.cuenta, currency: 'USD' }, disponibleParaGastos: 900000 }) as never);
     render(<AdminTesoreriaPage />);
     expect(await screen.findByRole('alert')).toHaveTextContent('No pudimos confirmar la información bancaria.');
     expect(screen.queryByText('Saldo disponible en banco')).not.toBeInTheDocument();
-    expect(screen.getByText('Fondos disponibles para gastos: Pendiente de conciliación')).toBeInTheDocument();
+    expect(screen.getByText('Saldo bancario informativo')).toBeInTheDocument();
   });
   it('envía sólo los conceptos al cálculo y distingue neto, retenciones y reserva bruta', async () => {
     render(<AdminTesoreriaPage />); const u = await formulario();

@@ -18,7 +18,7 @@ namespace Xpay.Api.Services;
 // XpayDbContext dentro de una request — no hay una segunda conexión.
 public class WalletRecargaComercioService(
     XpayDbContext db, ComercioScopeService scope, WalletCajaComercioService cajaSvc,
-    ILogger<WalletRecargaComercioService> logger)
+    ILogger<WalletRecargaComercioService> logger, TesoreriaExposicionService? exposicion = null)
 {
     private const string CodEfectivoRecaudar  = "130107"; // Efectivo por Recaudar en Comercios (ACTIVO, D)
     private const string CodObligacionWallet  = "210101"; // Obligación Wallet Usuarios (PASIVO, C)
@@ -171,7 +171,7 @@ public class WalletRecargaComercioService(
         // IniciarCuadreAsync/CerrarAsync y reducir el riesgo de deadlock. Una sola
         // conexión, una sola transacción — AutoSanarAsync (si se necesita) solo se
         // invoca después de que esta transacción ya terminó (rollback + dispose).
-        await using (var tx = await db.Database.BeginTransactionAsync())
+        await using (var tx = exposicion is null ? await db.Database.BeginTransactionAsync() : await exposicion.ComenzarAsync())
         {
             var rolledBack = false;
             try
