@@ -143,7 +143,7 @@ public partial class XpayDbContext
         });
         b.Entity<PassportInboundAsignacion>(e =>
         {
-            e.ToTable("passport_inbound_asignaciones"); e.HasKey(x => x.PassportPaymentId);
+            e.ToTable("passport_inbound_asignaciones",t=>t.HasTrigger("TR_tes_aporte_propietario_inmutable")); e.HasKey(x => x.PassportPaymentId);
             e.Property(x => x.PassportPaymentId).HasColumnName("passport_payment_id").HasMaxLength(36).IsUnicode(false);
             e.Property(x => x.Producto).HasColumnName("producto").HasMaxLength(32).IsUnicode(false);
             e.Property(x => x.IdRecurso).HasColumnName("id_recurso");

@@ -367,11 +367,19 @@ public class BrebPaymentService : IBrebPaymentStatusReconciler
         // P0 J.6 - transición CONDICIONAL (compare-and-set) PENDIENTE → ENVIADO:
         // si una liberación de huérfano (LiberarPendienteEnvioHuerfanoAsync) ya
         // movió el retiro a ERROR, no se sobrescribe y NO se llama a Passport.
-        var marcados = await _db.PassportBrebRetiros
-            .Where(r => r.IdBrebRetiro == retiro.IdBrebRetiro && r.Estado == "PENDIENTE_ENVIO_PASSPORT")
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(r => r.Estado, "ENVIADO_PASSPORT")
-                .SetProperty(r => r.FechaEnvioPassport, nowUtc), cancellationToken);
+        // ExecuteUpdate no crea una transacción automáticamente. La transición
+        // comparte la barrera de dinero y se confirma antes de llamar a Passport;
+        // un fallo de este COMMIT nunca puede alcanzar el POST del proveedor.
+        int marcados;
+        await using (var envioTx = await _db.Database.BeginTransactionAsync(cancellationToken))
+        {
+            marcados = await _db.PassportBrebRetiros
+                .Where(r => r.IdBrebRetiro == retiro.IdBrebRetiro && r.Estado == "PENDIENTE_ENVIO_PASSPORT")
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.Estado, "ENVIADO_PASSPORT")
+                    .SetProperty(r => r.FechaEnvioPassport, nowUtc), cancellationToken);
+            await envioTx.CommitAsync(cancellationToken);
+        }
         await _db.Entry(retiro).ReloadAsync(cancellationToken);
         if (marcados != 1)
             throw new InvalidOperationException(

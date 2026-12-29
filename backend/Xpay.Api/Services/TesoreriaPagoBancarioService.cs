@@ -196,7 +196,13 @@ public sealed class TesoreriaPagoIntentoStore(
 
     public async Task MarcarInciertoAsync(Guid idIntento, string codigo, CancellationToken ct = default)
     {
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("La actualización del envío incierto necesita su propia transacción.");
+        // The bank request already ended. Persist only its diagnostic marker
+        // under the common guard; the committed send marker stays irreversible.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         await db.TesoreriaIntentosPago.Where(x => x.IdIntento == idIntento && x.Estado == "ENVIADO_PASSPORT")
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.CodigoError, codigo).SetProperty(x => x.FechaActualizacion, DateTime.UtcNow), ct);
+        await tx.CommitAsync(ct);
     }
 }

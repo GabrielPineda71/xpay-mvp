@@ -166,6 +166,12 @@ base_metrics AS (
     FROM dbo.libranza_lotes_recaudo AS l
     JOIN dbo.ledger_transacciones AS lt ON lt.id_transaccion_ledger = l.id_transaccion_ledger_aplicacion
     WHERE l.estado = 'APLICADO' AND l.id_transaccion_ledger_aplicacion IS NOT NULL
+    UNION ALL
+    SELECT LOWER(CONVERT(varchar(36),TRY_CONVERT(uniqueidentifier,a.passport_payment_id))),
+           'TESORERIA_APORTE',a.id_inbox,t.id_unidad_negocio
+    FROM dbo.tesoreria_aportes a
+    JOIN dbo.ledger_transacciones t ON t.id_transaccion_ledger=a.id_transaccion_ledger
+    WHERE a.estado='APLICADO' AND t.estado='REGISTRADA' AND t.tipo_transaccion='TESORERIA_APORTE'
 ), inbound_applied AS (
     SELECT a.payment_id, COUNT_BIG(*) AS receipts,
            MAX(CASE WHEN u0.id_unidad_negocio IS NULL THEN 1 ELSE 0 END) AS other_unit,

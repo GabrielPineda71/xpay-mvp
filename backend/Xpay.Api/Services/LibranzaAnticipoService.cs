@@ -14,6 +14,7 @@ public class LibranzaAnticipoService
     private readonly XpayDbContext                      _db;
     private readonly ILogger<LibranzaAnticipoService>  _logger;
     private readonly ControlOperacionesFinancieras     _control;
+    private readonly TesoreriaExposicionService? _exposicion;
 
     // Ledger account codes
     private const string CodAnticipoCartera = "130104"; // Cartera Anticipo Nómina (ACTIVO, D)
@@ -25,11 +26,12 @@ public class LibranzaAnticipoService
     private const long IdUnidadNegocio = 1;
 
     public LibranzaAnticipoService(
-        XpayDbContext db, ILogger<LibranzaAnticipoService> logger, ControlOperacionesFinancieras control)
+        XpayDbContext db, ILogger<LibranzaAnticipoService> logger, ControlOperacionesFinancieras control, TesoreriaExposicionService? exposicion = null)
     {
         _db      = db;
         _logger  = logger;
         _control = control;
+        _exposicion = exposicion;
     }
 
     // ── Obtener corte vigente ─────────────────────────────────────────────────
@@ -228,7 +230,7 @@ public class LibranzaAnticipoService
         var requestHash = IdempotencyHashHelper.ComputeAnticipoLibranzaHash(
             idUsuario, req.ValorSolicitado, req.FechaSimulada);
 
-        await using var tx = await _db.Database.BeginTransactionAsync();
+        await using var tx = _exposicion is null ? await _db.Database.BeginTransactionAsync() : await _exposicion.ComenzarAsync();
         var rolledBack = false;
         try
         {

@@ -100,6 +100,35 @@ export async function consultarCuentaTesoreria(actor: ActorTesoreria): Promise<T
   for (const saldo of [cuenta.saldoDisponible, cuenta.saldoPendiente]) if (saldo !== null) centavosTesoreria(saldo);
   return respuesta;
 }
+export interface TesoreriaCorteInformativo {
+  idCuentaOperativa: number; versionCobertura: number; moneda: 'COP'; saldoBancario: number; saldoPendiente: number;
+  walletsCantidad: number; walletsDisponible: number; walletsRetenido: number; walletsTransito: number; walletsContingencia: number;
+  obligacionesProtegidas: number | null; presupuestoNoConsumido: number; margenFueraCompromisos: number | null;
+  coberturaConocida: boolean; coherente: boolean; motivoBloqueo: string | null; consultadoUtc: string;
+}
+export async function consultarRespaldoTesoreria(actor: ActorTesoreria): Promise<TesoreriaCorteInformativo> {
+  comprobarActor(actor);
+  const r = datos(await get<Envelope<TesoreriaCorteInformativo>>(TESORERIA_API + '/preflight'));
+  comprobarActor(actor);
+  if (r.moneda !== 'COP' || !Number.isSafeInteger(r.idCuentaOperativa) || r.idCuentaOperativa <= 0
+    || !Number.isSafeInteger(r.versionCobertura) || r.versionCobertura < 0
+    || !Number.isSafeInteger(r.walletsCantidad) || r.walletsCantidad < 0
+    || typeof r.coberturaConocida !== 'boolean' || typeof r.coherente !== 'boolean'
+    || r.coberturaConocida !== (r.obligacionesProtegidas !== null)
+    || typeof r.consultadoUtc !== 'string' || !/(?:Z|\+00:00)$/.test(r.consultadoUtc) || !Number.isFinite(Date.parse(r.consultadoUtc))
+    || r.motivoBloqueo !== null && !texto(r.motivoBloqueo))
+    throw new Error('No pudimos confirmar el corte de respaldo. Vuelve a consultar.');
+  for (const v of [r.saldoBancario, r.saldoPendiente, r.walletsDisponible, r.walletsRetenido, r.walletsTransito,
+    r.walletsContingencia, r.presupuestoNoConsumido]) centavosTesoreria(v);
+  if (r.obligacionesProtegidas !== null) centavosTesoreria(r.obligacionesProtegidas);
+  if (r.margenFueraCompromisos !== null) centavosTesoreria(Math.abs(r.margenFueraCompromisos));
+  if ((r.obligacionesProtegidas === null) !== (r.margenFueraCompromisos === null)
+    || r.obligacionesProtegidas !== null && r.margenFueraCompromisos !== null
+      && Math.round(r.saldoBancario * 100) - Math.round(r.obligacionesProtegidas * 100) - Math.round(r.presupuestoNoConsumido * 100)
+        !== Math.round(r.margenFueraCompromisos * 100))
+    throw new Error('El corte de respaldo recibido es inconsistente. Vuelve a consultar.');
+  return r;
+}
 export function validarCalculoTesoreria(calculo: TesoreriaCalculo, solicitadas: TesoreriaLinea[]): TesoreriaCalculo {
   if (!calculo || calculo.moneda !== 'COP' || !Array.isArray(calculo.lineas) || calculo.lineas.length !== solicitadas.length)
     throw new Error('El servidor no confirmó el cálculo de estos conceptos.');

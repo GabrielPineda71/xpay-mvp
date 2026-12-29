@@ -23,6 +23,10 @@ public sealed class TesoreriaOperacionController(XpayDbContext db, IConfiguratio
     private TesoreriaPresupuestoResponse Visible(TesoreriaPresupuestoResponse p) => p with
     { AsignacionHabilitada = Pagos, MotivoBloqueo = Pagos ? null : TesoreriaRegistroStore.CoberturaPendiente };
 
+    [HttpGet("preflight")]
+    public Task<IActionResult> Respaldo(CancellationToken ct) => Ejecutar(async (actor, cuenta) =>
+        await cobertura.ObtenerCorteInformativoAsync(actor, ct), ct);
+
     [HttpGet("presupuesto")]
     public Task<IActionResult> Presupuesto(CancellationToken ct) => Ejecutar(async (actor, cuenta) =>
         Visible(await store.LeerPresupuestoAsync(actor, cuenta, ct)), ct);

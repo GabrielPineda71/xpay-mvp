@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore;
+using Xpay.Api.Common;
 using Xpay.Api.Integrations.Passport;
 
 namespace Xpay.Api.Services;
@@ -11,23 +12,32 @@ namespace Xpay.Api.Services;
 // Default closed. Lock ordering is global bank barrier -> account -> product ->
 // row, before any application query. Do not disable the barrier while treasury
 // commitments exist, even when the new-payment switch is paused.
-public sealed class TesoreriaTransaccionControl(IConfiguration config, IPassportCustomerAccountClient client)
+public sealed class TesoreriaTransaccionControl(IConfiguration config, IPassportCustomerAccountClient client,
+    TesoreriaEnforcementLatch? latch = null)
 {
     public const string Recurso = "XPAY:TESORERIA:COBERTURA:COOPCENTRAL";
-    private sealed class Estado { public bool EscrituraMonetaria; public decimal? Antes; }
+    private sealed class Estado { public bool Dirty; public TesoreriaExposicionCorte? Antes; public TesoreriaAdmision? Admision; }
     private readonly ConditionalWeakTable<DbTransaction, Estado> states = new();
-    public bool Habilitado => config[TesoreriaCoberturaService.ClaveCobertura] == "true";
+    public bool Habilitado => config[TesoreriaCoberturaService.ClaveCobertura] == "true" || latch?.Active == true;
 
     internal async Task IniciarAsync(DbConnection connection, DbTransaction tx, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(client); // retained constructor contract; never called under a money lock
         if (!Habilitado) return;
         await using var cmd = connection.CreateCommand(); cmd.Transaction = tx;
         cmd.CommandText = "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@key,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000; SELECT @r;";
         var key = cmd.CreateParameter(); key.ParameterName = "@key"; key.Value = Recurso; cmd.Parameters.Add(key);
         var result = await cmd.ExecuteScalarAsync(ct);
         if (result is not int r || r < 0) throw new InvalidOperationException("Hay otra operación en curso. Actualiza el estado antes de confirmar.");
-        _ = await TesoreriaCoberturaService.LeerVersionAsync(connection, tx, ct);
-        states.Add(tx, new());
+        var admission = TesoreriaAdmisiones.Obtener(connection);
+        if (admission is not null)
+        {
+            var version = await TesoreriaCoberturaService.LeerVersionAsync(connection, tx, ct);
+            if (version != admission.Version || admission.AccountFingerprint != Fingerprint.Compute(config[PassportOptions.EnvOperationalAccountId])
+                || admission.Ambiente != PassportEnvironmentClassifier.Clasificar(config[PassportOptions.EnvBaseUrl]))
+                throw new TesoreriaCorteCambiadoException();
+        }
+        states.Add(tx, new() { Admision = admission });
     }
 
     internal async Task AntesComandoAsync(DbCommand command, CancellationToken ct)
@@ -42,21 +52,11 @@ public sealed class TesoreriaTransaccionControl(IConfiguration config, IPassport
             if (!Habilitado) return;
             throw new InvalidOperationException("La escritura financiera requiere el control compartido de cobertura.");
         }
+        state.Dirty = true;
         // Inbound evidence must survive even when it is incomplete. It shares
         // exclusion and generation, but never authorizes money on its own.
-        if (!EsEscrituraMonetaria(command.CommandText) || state.EscrituraMonetaria) return;
-        state.EscrituraMonetaria = true;
-        try
-        {
-            state.Antes = await TesoreriaObligacionesConsulta.ObtenerAsync(command.Connection!, tx,
-                PassportEnvironmentClassifier.Clasificar(config[PassportOptions.EnvBaseUrl]), ct);
-        }
-        catch (TesoreriaCoberturaDesconocidaException)
-        {
-            // Applying a verified receipt may resolve the unknown case. The
-            // post-write cut must be complete and fully covered before commit.
-            state.Antes = null;
-        }
+        if (!EsEscrituraMonetaria(command.CommandText) || state.Antes is not null) return;
+        state.Antes = await TesoreriaExposicionConsulta.LeerAsync(command.Connection!, tx, config, ct);
     }
 
     internal async Task ConfirmarAsync(DbTransaction tx, CancellationToken ct)
@@ -66,16 +66,20 @@ public sealed class TesoreriaTransaccionControl(IConfiguration config, IPassport
             if (!Habilitado) return;
             throw new InvalidOperationException("La transacción no tiene control de cobertura.");
         }
-        if (state.EscrituraMonetaria)
+        if (state.Antes is not null)
         {
-            var after = await TesoreriaObligacionesConsulta.ObtenerAsync(tx.Connection!, tx,
-                PassportEnvironmentClassifier.Clasificar(config[PassportOptions.EnvBaseUrl]), ct);
-            if (!state.Antes.HasValue || after > state.Antes.Value)
+            var after = await TesoreriaExposicionConsulta.LeerAsync(tx.Connection!, tx, config, ct);
+            if (state.Admision is { } admission)
             {
-                var bank = await TesoreriaCoberturaService.LeerBancoAsync(client, config, ct);
-                if (bank < after) throw new InvalidOperationException("El saldo bancario no respalda las obligaciones resultantes. La operación no se aplicó.");
+                var protectedObligations = await TesoreriaObligacionesConsulta.ObtenerAsync(tx.Connection!, tx,
+                    PassportEnvironmentClassifier.Clasificar(config[PassportOptions.EnvBaseUrl]), ct);
+                var unspent = await LeerPresupuestoNoConsumidoAsync(tx.Connection!, tx, ct);
+                if (admission.SaldoBancario < checked(protectedObligations + unspent))
+                    throw new InvalidOperationException("El saldo bancario no respalda las obligaciones y el presupuesto reservado de la empresa. La operación no se aplicó.");
             }
+            else TesoreriaExposicionConsulta.ExigirFondeado(state.Antes, after);
         }
+        if (!state.Dirty) return;
         await using var cmd = tx.Connection!.CreateCommand(); cmd.Transaction = tx;
         cmd.CommandText = "UPDATE dbo.tesoreria_control_cuenta SET version=version+1,fecha_actualizacion=SYSUTCDATETIME() WHERE id_control=1 AND version<9223372036854775807";
         if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("No se pudo confirmar el control de cobertura.");
@@ -85,19 +89,31 @@ public sealed class TesoreriaTransaccionControl(IConfiguration config, IPassport
     // guard. Merely mentioning a table in a SELECT does not count as a write.
     internal static bool EsEscrituraFinanciera(string sql) =>
         Regex.IsMatch(sql, @"\b(INSERT\s+(INTO\s+)?|UPDATE\s+|DELETE\s+(FROM\s+)?|MERGE\s+)", RegexOptions.IgnoreCase)
-        && Regex.IsMatch(sql, @"\b(wallets|wallet_saldos|wallet_movimientos|ledger_cuentas|ledger_movimientos|ledger_transacciones|cuentas_operativas|unidades_negocio|passport_breb_retiros|retiros_comercio|ventas_qr|comercio_pasarela_pagos|wallet_recargas_breb|wallet_recargas_breb_inbox|passport_webhook_events|passport_inbound_asignaciones|libranza_lotes_recaudo|tesoreria_reservas|tesoreria_retenciones)\b", RegexOptions.IgnoreCase);
+        && Regex.IsMatch(sql, @"\b(wallets|wallet_saldos|wallet_movimientos|ledger_cuentas|ledger_movimientos|ledger_transacciones|cuentas_operativas|unidades_negocio|passport_breb_retiros|retiros_comercio|ventas_qr|comercio_pasarela_pagos|wallet_recargas_breb|wallet_recargas_breb_inbox|passport_webhook_events|passport_inbound_asignaciones|libranza_lotes_recaudo|tesoreria_reservas|tesoreria_retenciones|tesoreria_presupuestos|tesoreria_intentos_pago|tesoreria_aportes)\b", RegexOptions.IgnoreCase);
 
     internal static bool EsEscrituraMonetaria(string sql) => EsEscrituraFinanciera(sql)
-        && Regex.IsMatch(sql, @"\b(wallet_saldos|wallet_movimientos|ledger_movimientos|ledger_transacciones|passport_breb_retiros|retiros_comercio|ventas_qr|tesoreria_reservas|tesoreria_retenciones)\b", RegexOptions.IgnoreCase);
+        && Regex.IsMatch(sql, @"\b(wallet_saldos|wallet_movimientos|ledger_movimientos|ledger_transacciones|passport_breb_retiros|retiros_comercio|ventas_qr|tesoreria_reservas|tesoreria_retenciones|tesoreria_presupuestos)\b", RegexOptions.IgnoreCase);
+
+    internal static async Task<decimal> LeerPresupuestoNoConsumidoAsync(DbConnection c, DbTransaction tx, CancellationToken ct)
+    {
+        await using var command = c.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "SELECT COALESCE(SUM(x.amount),0) FROM (SELECT p.fondos_asignados-COALESCE((SELECT SUM(i.neto_proveedor) FROM dbo.tesoreria_intentos_pago i WHERE i.id_cuenta_operativa=p.id_cuenta_operativa AND i.estado='LIQUIDADO'),0)-COALESCE((SELECT SUM(r.bruto) FROM dbo.tesoreria_reservas r WHERE r.id_cuenta_operativa=p.id_cuenta_operativa AND r.estado='ACTIVA'),0)-COALESCE((SELECT SUM(h.valor) FROM dbo.tesoreria_retenciones h WHERE h.id_cuenta_operativa=p.id_cuenta_operativa AND h.estado='PENDIENTE'),0) AS amount FROM dbo.tesoreria_presupuestos p) x";
+        var value = await command.ExecuteScalarAsync(ct);
+        if (value is not decimal amount || amount < 0) throw new InvalidOperationException("El presupuesto requiere revisión.");
+        return amount;
+    }
 }
 
 public sealed class TesoreriaGuardarInterceptor(TesoreriaTransaccionControl control) : SaveChangesInterceptor
 {
     private void Configurar(DbContext? context)
     {
-        // Even a single INSERT of an inbound receipt must enter the barrier.
-        if (control.Habilitado && context is not null)
-            context.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
+        // Decide before opening the connection: a new process can discover the
+        // persistent latch in ConnectionOpened, after EF has otherwise decided
+        // that a single statement does not need a transaction. Keeping all EF
+        // writes transactional avoids rejecting that first legitimate write.
+        ArgumentNullException.ThrowIfNull(control);
+        if (context is not null) context.Database.AutoTransactionBehavior = AutoTransactionBehavior.Always;
     }
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     { Configurar(eventData.Context); return result; }

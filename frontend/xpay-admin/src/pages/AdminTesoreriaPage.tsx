@@ -15,6 +15,8 @@ import { esPinValido, estadoPinValido, soloDigitosPin, type EstadoPin } from '..
 import { PinTransaccionalSection } from '../components/profile/PinTransaccionalSection.tsx';
 import { fmtDate, fmtMoney } from '../utils.ts';
 import './AdminTesoreriaPage.css';
+import { TesoreriaAportesSection } from '../components/TesoreriaAportesSection.tsx';
+import { TesoreriaRespaldoSection } from '../components/TesoreriaRespaldoSection.tsx';
 
 const lineaVacia = (): TesoreriaLineaFormulario => ({ concepto: '', base: '', impuestos: '0', retenciones: '0' });
 const dinero = (importe: number | null) => importe === null ? 'No informado' : `${fmtMoney(importe)} COP`;
@@ -105,6 +107,8 @@ function TesoreriaFormulario({ actor, pagosHabilitados }: { actor: ActorTesoreri
         <p>El saldo bancario es informativo: no se abona a la Wallet de un administrador ni asigna fondos de clientes al presupuesto. {pagosHabilitados ? 'El presupuesto declarado y la cobertura deben confirmarse en el servidor antes de cada pago.' : 'Los pagos aún no están habilitados.'}</p></div>
     </section>
 
+    <TesoreriaRespaldoSection actor={actor} />
+    <TesoreriaAportesSection actor={actor} />
     <PresupuestoManualTesoreria actor={actor} />
 
     <section className="tesoreria-card" aria-labelledby="tesoreria-preparar">

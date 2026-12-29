@@ -9,7 +9,7 @@ using Xpay.Api.Models;
 
 namespace Xpay.Api.Services;
 
-public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrService, ILogger<CarteraOrdinariaService> logger)
+public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrService, ILogger<CarteraOrdinariaService> logger, TesoreriaExposicionService? exposicion = null)
 {
     private const string CodCarteraOrdinaria      = "130105"; // Cartera Ordinaria - Avance Wallet (ACTIVO, D)
     private const string CodCarteraCompraComercio = "130106"; // Cartera Ordinaria - Compra Comercio (ACTIVO, D)
@@ -310,7 +310,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
         // Todo lo que sigue se lee y revalida dentro de la transacción — nunca se confía en
         // valores ya calculados por el cliente (simulación previa), solo en TipoUtilizacion/
         // ValorCapital/PlazoMeses/Frecuencia como entrada cruda a recalcular en el servidor.
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = exposicion is null ? await db.Database.BeginTransactionAsync() : await exposicion.ComenzarAsync();
         var rolledBack = false;
         try
         {
@@ -1021,7 +1021,7 @@ public class CarteraOrdinariaService(XpayDbContext db, PagoQrService pagoQrServi
         var hash = IdempotencyHashHelper.ComputeCompraQrCupoHash(idUsuario, req.QrCode, req.ValorCompra, req.PlazoMeses, req.Frecuencia);
         var pin = await VerificarPinParaCarteraAsync(idUsuario, req.Pin);
 
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = exposicion is null ? await db.Database.BeginTransactionAsync() : await exposicion.ComenzarAsync();
         var rolledBack = false;
         try
         {

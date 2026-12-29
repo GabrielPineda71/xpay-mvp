@@ -18,6 +18,9 @@ REQUIRED = {
     "TesoreriaContabilidadPagoSqlTests": 6,
     "TesoreriaCoberturaConcurrenciaSqlTests": 2,
     "TesoreriaRecuperacionSqlTests": 3,
+    "TesoreriaAporteSqlTests": 12,
+    "TesoreriaFlujosActivosSqlTests": 16,
+    "TesoreriaProteccionSqlTests": 8,
     "AccesoNegocioInvitacionSqlTests": 21,
     "AccesoNegocioMigracionSqlTests": 18,
     "BrebDestinoOperacionSqlTests": 57,
@@ -82,6 +85,10 @@ def main():
         raise ValueError("Only the disposable loopback CI database is permitted.")
     if len(sys.argv) != 2:
         raise ValueError("Supply one raw TRX path.")
+    treasury = os.environ.get("ConnectionStrings__TesoreriaConnection", "")
+    if not re.search(r"(?:\A|;)\s*Server=(?:localhost|127\.0\.0\.1),1433\s*;", treasury, re.I) or not re.search(
+        r"(?:\A|;)\s*Database=XPAY_CONTINUIDAD_QA_TESORERIA\s*;", treasury, re.I):
+        raise ValueError("Treasury SQL must use its separate disposable loopback catalog.")
     print(json.dumps(validate(ET.parse(sys.argv[1]).getroot()), sort_keys=True))
 
 

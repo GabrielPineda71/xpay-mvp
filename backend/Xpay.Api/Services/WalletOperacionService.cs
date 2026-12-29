@@ -12,17 +12,19 @@ public class WalletOperacionService
 {
     private readonly XpayDbContext _db;
     private readonly DestinatarioWalletService _destinatarios;
+    private readonly TesoreriaExposicionService? _exposicion;
 
-    public WalletOperacionService(XpayDbContext db, DestinatarioWalletService destinatarios)
+    public WalletOperacionService(XpayDbContext db, DestinatarioWalletService destinatarios, TesoreriaExposicionService? exposicion = null)
     {
         _db            = db;
         _destinatarios = destinatarios;
+        _exposicion = exposicion;
     }
 
     public async Task<long> RecargarWalletManualAsync(long idWallet, RecargaWalletRequest request)
     {
         if (request.Valor <= 0) throw new InvalidOperationException("El valor de la recarga debe ser mayor a cero.");
-        await using var transaction = await _db.Database.BeginTransactionAsync();
+        await using var transaction = _exposicion is null ? await _db.Database.BeginTransactionAsync() : await _exposicion.ComenzarAsync();
         try
         {
             var wallet = await _db.Wallets.FirstOrDefaultAsync(w => w.IdWallet == idWallet && w.Estado == "ACTIVA")

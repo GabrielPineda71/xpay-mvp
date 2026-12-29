@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
 using Xpay.Api.Integrations.Passport;
+using Xpay.Api.Common;
 using Xpay.Api.Services;
 using Xunit;
 
@@ -69,51 +70,83 @@ public sealed class TesoreriaTransaccionControlTests
     }
 
     [Fact]
-    public async Task Applying_receipt_can_resolve_its_unknown_previous_cut_but_requires_complete_covered_final_cut()
+    public async Task Funded_receipt_is_applied_despite_an_unrelated_unknown_case_without_network_under_the_lock()
     {
-        var (control, _, bank) = Create(); using var c = new Connection { Unknown = true }; using var tx = new Transaction(c);
-        await control.IniciarAsync(c, tx, default);
-        await control.AntesComandoAsync(Write(c, tx), default);
-        c.Unknown = false; c.Obligations = 800m;
+        var (control, _, bank) = Create(); using var c = new Connection { Unknown = true, Obligations = 500m, Received = 20m }; using var tx = new Transaction(c);
+        await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
+        c.Obligations = 800m; c.Received = 320m;
         await control.ConfirmarAsync(tx, default);
-        Assert.Equal(2, c.Cuts); Assert.Equal(1, bank.Reads); Assert.Equal(1, c.Generations);
+        Assert.Equal(2, c.Cuts); Assert.Equal(0, bank.Reads); Assert.Equal(1, c.Generations);
     }
 
     [Fact]
-    public async Task Remaining_unknown_case_blocks_money_without_advancing_generation_or_silently_treating_it_as_zero()
+    public async Task Unfunded_positive_liability_requires_an_outside_bank_admission_instead_of_fetching_under_the_lock()
     {
         var (control, _, bank) = Create(); using var c = new Connection { Unknown = true }; using var tx = new Transaction(c);
-        await control.IniciarAsync(c, tx, default);
-        await control.AntesComandoAsync(Write(c, tx), default);
-        await Assert.ThrowsAsync<TesoreriaCoberturaDesconocidaException>(() => control.ConfirmarAsync(tx, default));
+        await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
+        c.Obligations = 0.01m;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => control.ConfirmarAsync(tx, default));
         Assert.Equal(0, c.Generations); Assert.Equal(0, bank.Reads);
     }
 
     [Fact]
-    public async Task Unknown_to_known_cut_still_rejects_bank_shortfall()
+    public async Task Treasury_admission_still_requires_complete_final_coverage()
     {
         var (control, _, bank) = Create(); using var c = new Connection { Unknown = true }; using var tx = new Transaction(c);
+        using var admission = TesoreriaAdmisiones.Marcar(c, new(7, 1000m, Fingerprint.Compute(Account), "SANDBOX"));
         await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
-        c.Unknown = false; c.Obligations = 1000.01m;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => control.ConfirmarAsync(tx, default));
-        Assert.Equal(1, bank.Reads); Assert.Equal(0, c.Generations);
+        c.Obligations = 800m;
+        await Assert.ThrowsAsync<TesoreriaCoberturaDesconocidaException>(() => control.ConfirmarAsync(tx, default));
+        Assert.Equal(0, bank.Reads); Assert.Equal(0, c.Generations);
     }
 
     [Fact]
-    public async Task Existing_balanced_transfer_needs_no_new_bank_read_but_new_obligation_does()
+    public async Task A_new_credit_cannot_consume_the_unspent_company_budget()
     {
-        var (control, _, bank) = Create(); using var c = new Connection { Obligations = 500m };
-        using (var tx = new Transaction(c))
-        {
-            await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
-            await control.ConfirmarAsync(tx, default); Assert.Equal(0, bank.Reads);
-        }
-        using (var tx = new Transaction(c))
-        {
-            await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
-            c.Obligations = 600m; await control.ConfirmarAsync(tx, default); Assert.Equal(1, bank.Reads);
-        }
-        Assert.Equal(2, c.Generations);
+        var (control, _, bank) = Create(); using var c = new Connection { Obligations = 500m, Unspent = 600m }; using var tx = new Transaction(c);
+        using var admission = TesoreriaAdmisiones.Marcar(c, new(7, 1000m, Fingerprint.Compute(Account), "SANDBOX"));
+        await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => control.ConfirmarAsync(tx, default));
+        Assert.Equal(0, bank.Reads); Assert.Equal(0, c.Generations);
+    }
+
+    [Fact]
+    public async Task Internal_transfer_needs_no_bank_read_even_if_another_receipt_is_unknown()
+    {
+        var (control, _, bank) = Create(); using var c = new Connection { Obligations = 500m, Unknown = true }; using var tx = new Transaction(c);
+        await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default);
+        await control.ConfirmarAsync(tx, default);
+        Assert.Equal(0, bank.Reads); Assert.Equal(1, c.Generations);
+    }
+
+    [Fact]
+    public async Task A_stale_or_differently_bound_bank_cut_is_rejected_before_business_dml()
+    {
+        var (control, _, bank) = Create(); using var c = new Connection();
+        using (var marker = TesoreriaAdmisiones.Marcar(c, new(6, 1000m, Fingerprint.Compute(Account), "SANDBOX")))
+        using (var tx = new Transaction(c)) await Assert.ThrowsAsync<TesoreriaCorteCambiadoException>(() => control.IniciarAsync(c, tx, default));
+        using (var marker = TesoreriaAdmisiones.Marcar(c, new(7, 1000m, "OTHER", "SANDBOX")))
+        using (var tx = new Transaction(c)) await Assert.ThrowsAsync<TesoreriaCorteCambiadoException>(() => control.IniciarAsync(c, tx, default));
+        Assert.Equal(0, c.Generations); Assert.Equal(0, bank.Reads);
+    }
+
+    [Fact]
+    public async Task Read_only_transaction_does_not_change_the_financial_generation()
+    {
+        var (control, _, bank) = Create(); using var c = new Connection(); using var tx = new Transaction(c);
+        await control.IniciarAsync(c, tx, default); await control.ConfirmarAsync(tx, default);
+        Assert.Equal(0, c.Generations); Assert.Equal(0, c.Cuts); Assert.Equal(0, bank.Reads);
+    }
+
+    [Fact]
+    public async Task Persistent_latch_prevents_new_transactions_from_becoming_unprotected_when_flag_is_closed()
+    {
+        var (_, config, bank) = Create(false); var latch = new TesoreriaEnforcementLatch(); latch.Activar();
+        var control = new TesoreriaTransaccionControl(config, bank, latch);
+        using var c = new Connection(); using var tx = new Transaction(c);
+        await control.IniciarAsync(c, tx, default); await control.AntesComandoAsync(Write(c, tx), default); c.Obligations = 1m;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => control.ConfirmarAsync(tx, default));
+        Assert.Equal(1, c.Locks); Assert.Equal(0, bank.Reads);
     }
 
     [Fact]
@@ -132,7 +165,7 @@ public sealed class TesoreriaTransaccionControlTests
         await control.IniciarAsync(c, tx, default); config[TesoreriaCoberturaService.ClaveCobertura] = "false";
         await control.AntesComandoAsync(Write(c, tx), default); c.Obligations = 1000.01m;
         await Assert.ThrowsAsync<InvalidOperationException>(() => control.ConfirmarAsync(tx, default));
-        Assert.Equal(1, bank.Reads); Assert.Equal(0, c.Generations);
+        Assert.Equal(0, bank.Reads); Assert.Equal(0, c.Generations);
     }
 
     [Theory]
@@ -163,13 +196,20 @@ public sealed class TesoreriaTransaccionControlTests
     }
     private sealed class Connection : DbConnection
     {
-        public bool Unknown, FailRead; public decimal Obligations; public int Cuts, Locks, Generations;
+        public bool Unknown, FailRead; public decimal Obligations, Received, Unspent; public int Cuts, Locks, Generations;
         [AllowNull] public override string ConnectionString { get; set; } = "";
         public override string Database => "ADO_TEST_ONLY"; public override string DataSource => "fake";
         public override string ServerVersion => "fake"; public override ConnectionState State => ConnectionState.Open;
         public override void Open() { } public override void Close() { } public override void ChangeDatabase(string name) => throw new NotSupportedException();
         protected override DbTransaction BeginDbTransaction(IsolationLevel isolationLevel) => new Transaction(this);
         protected override DbCommand CreateDbCommand() => new Command(this);
+        internal DbDataReader Exposure()
+        {
+            Cuts++; if (FailRead) throw new IOException("Synthetic database read failure.");
+            var table = new DataTable(); table.Columns.Add("scope_count", typeof(int)); table.Columns.Add("exposure", typeof(decimal));
+            table.Columns.Add("authenticated_applied", typeof(decimal)); table.Columns.Add("duplicate_receipts", typeof(long)); table.Columns.Add("invalid_budget", typeof(long));
+            table.Rows.Add(1, Obligations, Received, 0L, 0L); return table.CreateDataReader();
+        }
         internal DbDataReader Cut()
         {
             Cuts++; if (FailRead) throw new IOException("Synthetic database read failure.");
@@ -208,6 +248,7 @@ public sealed class TesoreriaTransaccionControlTests
         {
             if (CommandText.Contains("sp_getapplock", StringComparison.Ordinal)) { connection.Locks++; return 0; }
             if (CommandText.StartsWith("SELECT version", StringComparison.Ordinal)) return 7L;
+            if (CommandText.StartsWith("SELECT COALESCE(SUM(x.amount)", StringComparison.Ordinal)) return connection.Unspent;
             throw new NotSupportedException(CommandText);
         }
         public override int ExecuteNonQuery()
@@ -215,6 +256,6 @@ public sealed class TesoreriaTransaccionControlTests
             if (CommandText.StartsWith("UPDATE dbo.tesoreria_control_cuenta", StringComparison.Ordinal)) { connection.Generations++; return 1; }
             throw new NotSupportedException(CommandText);
         }
-        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => connection.Cut();
+        protected override DbDataReader ExecuteDbDataReader(CommandBehavior behavior) => CommandText.Contains("Delta-only journal view", StringComparison.Ordinal) ? connection.Exposure() : connection.Cut();
     }
 }

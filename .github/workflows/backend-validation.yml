@@ -57,6 +57,7 @@ jobs:
             printf 'SA_PASSWORD=%s\n' "$qa_sql_secret"
             printf 'SQLCMDPASSWORD=%s\n' "$qa_sql_secret"
             printf 'ConnectionStrings__XpayConnection=Server=127.0.0.1,1433;Database=XPAY_MVP;User Id=sa;Password=%s;TrustServerCertificate=True;\n' "$qa_sql_secret"
+            printf 'ConnectionStrings__TesoreriaConnection=Server=127.0.0.1,1433;Database=XPAY_CONTINUIDAD_QA_TESORERIA;User Id=sa;Password=%s;TrustServerCertificate=True;Pooling=False;\n' "$qa_sql_secret"
           } >> "$GITHUB_ENV"
           docker run --detach --name "$qa_container" \
             --label xpay.backend-validation=qa --label "xpay.run=$qa_run" \
@@ -85,11 +86,11 @@ jobs:
           migration_files=()
           for migration in database/*.sql; do
             case "${migration##*/}" in
-              063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql|069_comercio_tarifas_cobro.sql|070_tesoreria_gastos.sql|071_tesoreria_control_cuenta.sql|072_tesoreria_cuentas_ledger.sql) ;;
+              063_comercio_pasarela_qr.sql|064_pasarela_integraciones.sql|065_pasarela_piloto_privado.sql|068_pasarela_factura_pos_unica.sql|069_comercio_tarifas_cobro.sql|070_tesoreria_gastos.sql|071_tesoreria_control_cuenta.sql|072_tesoreria_cuentas_ledger.sql|073_tesoreria_aportes_empresa.sql|074_tesoreria_proteccion.sql) ;;
               *) migration_files+=("$migration") ;;
             esac
           done
-          migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql database/069_comercio_tarifas_cobro.sql database/070_tesoreria_gastos.sql database/071_tesoreria_control_cuenta.sql database/072_tesoreria_cuentas_ledger.sql)
+          migration_files+=(database/063_comercio_pasarela_qr.sql database/064_pasarela_integraciones.sql database/065_pasarela_piloto_privado.sql database/068_pasarela_factura_pos_unica.sql database/069_comercio_tarifas_cobro.sql database/070_tesoreria_gastos.sql database/071_tesoreria_control_cuenta.sql database/072_tesoreria_cuentas_ledger.sql database/073_tesoreria_aportes_empresa.sql database/074_tesoreria_proteccion.sql)
           for migration in "${migration_files[@]}"; do
             base="$(basename "$migration")"
             if [ "$base" = "008_seed_qa_dataset.sql" ]; then
@@ -176,6 +177,11 @@ jobs:
           for migration in database/055_persona_domicilio_dane.sql database/056_wallet_preparacion_publica.sql; do
             sqlcmd -S 127.0.0.1,1433 -U sa -d "$DB_NAME" -b -C -i "$migration"
           done
+
+      - name: Preparar catalogo aislado para proteccion persistente de Tesoreria
+        run: |
+          python3 -m unittest discover -s scripts/ci -p test_tesoreria_sql_isolada.py -v
+          bash scripts/ci/tesoreria-sql-isolada.sh
 
       - name: dotnet restore
         run: dotnet restore backend/Xpay.Api/Xpay.Api.csproj
