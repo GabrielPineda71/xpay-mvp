@@ -186,6 +186,14 @@ jobs:
             --no-restore \
             --configuration Release
 
+      - name: Verificar primero Tesoreria con SQL real y proveedores simulados
+        run: |
+          dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj \
+            --configuration Release \
+            --filter "FullyQualifiedName~Tesoreria" \
+            --logger "trx;LogFileName=tesoreria-focal.trx" \
+            --results-directory artifacts/test-results
+
       - name: Verificar escenario de administracion de tarifas con actores separados
         run: |
           dotnet test backend/Xpay.Api.Tests/Xpay.Api.Tests.csproj \

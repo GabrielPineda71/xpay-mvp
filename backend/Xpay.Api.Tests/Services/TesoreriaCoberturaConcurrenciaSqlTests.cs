@@ -113,8 +113,12 @@ public sealed class TesoreriaCoberturaConcurrenciaSqlTests
             Assert.Equal(ledger.IdCuenta, cuenta.IdCuentaLedger); Assert.Equal("ACTIVA", cuenta.Estado);
             f.Cuenta = cuenta.IdCuentaOperativa;
             var budget = await db.TesoreriaPresupuestos.SingleOrDefaultAsync(x => x.IdCuentaOperativa == f.Cuenta);
-            if (budget is null) db.TesoreriaPresupuestos.Add(new() { IdCuentaOperativa = f.Cuenta, TopeSolicitado = 1000, FondosAsignados = 1000, Version = 0, FechaCreacion = now, FechaActualizacion = now });
-            else { budget.TopeSolicitado += 1000; budget.FondosAsignados += 1000; budget.Version++; budget.FechaActualizacion = now; }
+            if (budget is null)
+            {
+                budget = new() { IdCuentaOperativa = f.Cuenta, TopeSolicitado = 0, FondosAsignados = 0, Version = 0, FechaCreacion = now, FechaActualizacion = now };
+                db.TesoreriaPresupuestos.Add(budget); await db.SaveChangesAsync();
+            }
+            budget.TopeSolicitado += 1000; budget.FondosAsignados += 1000; budget.Version++; budget.FechaActualizacion = now;
             var person = new Persona { IdUnidadNegocio = unit, PrimerNombre = "CARRERA SINTETICA", Estado = "ACTIVA", FechaCreacion = now };
             db.Personas.Add(person); await db.SaveChangesAsync();
             var actor = new Usuario { IdPersona = person.IdPersona, NombreUsuario = "tes_race_" + suffix, PasswordHash = "synthetic-no-login", Estado = "ACTIVO", FechaCreacion = now };
