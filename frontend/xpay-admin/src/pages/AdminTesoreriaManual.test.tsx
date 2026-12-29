@@ -173,6 +173,86 @@ describe('Tesorería manual', () => {
     expect(vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'))).toHaveLength(1);
     expect(screen.queryByRole('button', { name: 'Confirmar pago administrativo' })).not.toBeInTheDocument(); expect(leerPendienteGastoTesoreria(actor)?.intencion.key).toBe(p.intencion.key);
   });
+  it('corrige un PIN rechazado con el mismo UUID, destino y versión, sin reenvío automático', async () => {
+    pagos = true; const original = vi.mocked(post).getMockImplementation()!; let confirms = 0;
+    vi.mocked(post).mockImplementation(async (...args) => {
+      if (args[0].endsWith('/confirmar') && ++confirms === 1) throw new ApiError('PIN incorrecto de prueba', 400, 'PIN_INCORRECTO');
+      return original(...args);
+    });
+    render(<AdminTesoreriaPage />); const u = await prepararPago();
+    await u.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '258014'); await u.click(screen.getByLabelText('Confirmo que este es el titular al que debo pagar'));
+    await u.click(screen.getByRole('button', { name: 'Confirmar pago administrativo' }));
+    const retry = await screen.findByRole('button', { name: 'Confirmar el mismo pago con otro PIN' });
+    await waitFor(() => expect(screen.getByLabelText('PIN transaccional de 6 dígitos')).toHaveValue(''));
+    expect(confirms).toBe(1); expect(retry).toBeDisabled(); expect(get).toHaveBeenCalledWith('/api/pin/estado');
+    const p = leerPendienteGastoTesoreria(actor)!;
+    expect(localStorage.getItem(journals()[0])).not.toMatch(/258014|PIN_INCORRECTO|proveedor.synthetic|Servicio de prueba/);
+    await u.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '851204'); await u.click(screen.getByLabelText('Confirmo que este es el titular al que debo pagar'));
+    await u.click(retry); await screen.findByText('LIQUIDADO');
+    const calls = vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'));
+    expect(calls).toHaveLength(2);
+    const [first, second] = calls.map(call => call[1] as Record<string, unknown>);
+    expect({ ...first, pin: undefined }).toEqual({ ...second, pin: undefined });
+    expect(second.idOperacion).toBe(p.intencion.key); expect(second.pin).toBe('851204'); expect(calls[0][2]).toEqual(calls[1][2]);
+    expect(journals()).toHaveLength(0);
+  });
+  it.each([new ApiError('Genérico', 400), new ApiError('Otro código', 400, 'GASTO_NO_VALIDO'), new ApiError('Conflicto', 409, 'PIN_INCORRECTO'), new HttpUncertainError('Resultado incierto')])('no concede otro POST ante una denegación genérica o incierta: %s', async error => {
+    pagos = true; const original = vi.mocked(post).getMockImplementation()!;
+    vi.mocked(post).mockImplementation(async (...args) => { if (args[0].endsWith('/confirmar')) throw error; return original(...args); });
+    render(<AdminTesoreriaPage />); const u = await prepararPago();
+    await u.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '258014'); await u.click(screen.getByLabelText('Confirmo que este es el titular al que debo pagar'));
+    await u.click(screen.getByRole('button', { name: 'Confirmar pago administrativo' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Confirmar pago administrativo' })).toBeDisabled());
+    expect(screen.queryByRole('button', { name: 'Confirmar el mismo pago con otro PIN' })).not.toBeInTheDocument();
+    expect(vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'))).toHaveLength(1); expect(journals()).toHaveLength(1);
+  });
+  it('un PIN bloqueado refresca el estado pero nunca reintenta automáticamente', async () => {
+    pagos = true; const original = vi.mocked(post).getMockImplementation()!, originalGet = vi.mocked(get).getMockImplementation()!;
+    let bloqueado = false;
+    vi.mocked(post).mockImplementation(async (...args) => { if (args[0].endsWith('/confirmar')) { bloqueado = true; throw new ApiError('PIN bloqueado', 400, 'PIN_BLOQUEADO'); } return original(...args); });
+    vi.mocked(get).mockImplementation(async ruta => ruta === '/api/pin/estado' && bloqueado ? respuesta({ configurado: true, bloqueado: true, restablecido: false, intentosRestantes: 0, longitudRequerida: 6, requiereActualizacion: false }) as never : originalGet(ruta));
+    render(<AdminTesoreriaPage />); const u = await prepararPago();
+    await u.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '258014'); await u.click(screen.getByLabelText('Confirmo que este es el titular al que debo pagar'));
+    await u.click(screen.getByRole('button', { name: 'Confirmar pago administrativo' })); await screen.findByText('PIN bloqueado');
+    expect(screen.queryByRole('button', { name: 'Confirmar el mismo pago con otro PIN' })).not.toBeInTheDocument();
+    expect(vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'))).toHaveLength(1); expect(journals()).toHaveLength(1);
+  });
+  it('al recargar tras un rechazo de PIN pierde el permiso en memoria y sólo consulta el mismo UUID', async () => {
+    pagos = true; const original = vi.mocked(post).getMockImplementation()!;
+    vi.mocked(post).mockImplementation(async (...args) => { if (args[0].endsWith('/confirmar')) throw new ApiError('PIN incorrecto', 400, 'PIN_INCORRECTO'); return original(...args); });
+    const v = render(<AdminTesoreriaPage />); const u = await prepararPago();
+    await u.type(screen.getByLabelText('PIN transaccional de 6 dígitos'), '258014'); await u.click(screen.getByLabelText('Confirmo que este es el titular al que debo pagar'));
+    await u.click(screen.getByRole('button', { name: 'Confirmar pago administrativo' }));
+    await screen.findByRole('button', { name: 'Confirmar el mismo pago con otro PIN' }); const p = leerPendienteGastoTesoreria(actor)!;
+    v.unmount(); render(<AdminTesoreriaPage />); await screen.findByText(/El gasto aún no aparece registrado/);
+    expect(get).toHaveBeenCalledWith(base + '/gastos/operaciones/' + p.intencion.key);
+    expect(screen.queryByRole('button', { name: 'Confirmar el mismo pago con otro PIN' })).not.toBeInTheDocument();
+    expect(vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'))).toHaveLength(1); expect(leerPendienteGastoTesoreria(actor)?.intencion.key).toBe(p.intencion.key);
+  });
+  it('corrige el PIN de asignación conservando la declaración, sus importes y el mismo UUID', async () => {
+    presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    const original = vi.mocked(post).getMockImplementation()!; let assignments = 0;
+    vi.mocked(post).mockImplementation(async (...args) => {
+      if (!args[0].endsWith('/asignar')) return original(...args);
+      if (++assignments === 1) throw new ApiError('PIN de asignación incorrecto', 400, 'PIN_INCORRECTO');
+      const r = args[1] as { topeSolicitado: number; fondosAsignados: number };
+      presupuesto = { ...presupuesto, version: 1, topeSolicitado: r.topeSolicitado, fondosAsignados: r.fondosAsignados, disponiblePresupuesto: r.fondosAsignados };
+      return respuesta(presupuesto) as never;
+    });
+    render(<AdminTesoreriaPage />); const u = userEvent.setup(); await screen.findByLabelText('Tope solicitado (COP)');
+    await u.clear(screen.getByLabelText('Tope solicitado (COP)')); await u.type(screen.getByLabelText('Tope solicitado (COP)'), '4000');
+    await u.clear(screen.getByLabelText('Fondos efectivamente asignados (COP)')); await u.type(screen.getByLabelText('Fondos efectivamente asignados (COP)'), '3000');
+    await u.type(screen.getByLabelText('Nota y soporte de la declaración'), 'Soporte sintético');
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '258014'); await u.click(screen.getByRole('button', { name: 'Asignar fondos declarados' }));
+    const retry = await screen.findByRole('button', { name: 'Confirmar la misma asignación con otro PIN' });
+    expect(assignments).toBe(1); expect(retry).toBeDisabled();
+    await u.type(screen.getByLabelText('PIN para corregir la asignación'), '851204'); await u.click(retry);
+    await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    const calls = postRuta('/presupuesto/asignar'); expect(calls).toHaveLength(2);
+    const [first, second] = calls.map(call => call[1] as Record<string, unknown>);
+    expect({ ...first, pin: undefined }).toEqual({ ...second, pin: undefined }); expect(first.idOperacion).toBe(second.idOperacion);
+    expect(calls[0][2]).toEqual(calls[1][2]); expect(journals()).toHaveLength(0);
+  });
   it('descarta destinatario vencido antes de solicitar PIN o confirmar', async () => {
     pagos = true; const original = vi.mocked(post).getMockImplementation()!;
     vi.mocked(post).mockImplementation(async (...args) => args[0].endsWith('/destino') ? respuesta({ ...destino(), vigenteHasta: new Date(Date.now() - 1).toISOString() }) as never : original(...args));

@@ -3,11 +3,11 @@ import { useAuth } from '../auth/AuthContext.tsx';
 import { useTesoreriaDisponible } from '../hooks/useTesoreriaDisponible.ts';
 import { calcularGastoTesoreria, consultarCuentaTesoreria, MAX_LINEAS_TESORERIA, prepararLineasTesoreria, tieneAccesoTesoreria,
   type ActorTesoreria, type TesoreriaCalculo, type TesoreriaCuenta, type TesoreriaLineaFormulario } from '../api/tesoreria.ts';
-import { HttpUncertainError, get } from '../api/client.ts';
+import { ApiError, HttpUncertainError, get } from '../api/client.ts';
 import { consultarPresupuestoTesoreria, consultarOperacionPresupuestoTesoreria, planificarPresupuestoTesoreria, asignarPresupuestoTesoreria,
   importeFormularioTesoreria, ORIGENES_TESORERIA, consultarGastosTesoreria, consultarGastoTesoreria, consultarOperacionGastoTesoreria, crearGastoTesoreria,
   prepararDestinoTesoreria, validarDestinoTesoreria, confirmarGastoTesoreria, actualizarGastoTesoreria, type OrigenTesoreria, type TesoreriaPresupuesto,
-  type TesoreriaGasto, type TesoreriaDestino } from '../api/tesoreria.ts';
+  type TesoreriaGasto, type TesoreriaDestino, type TesoreriaAsignacionRequest } from '../api/tesoreria.ts';
 import { leerPendienteGastoTesoreria, iniciarCreacionGastoTesoreria, iniciarConfirmacionGastoTesoreria, aceptarRecuperacionGastoTesoreria,
   leerPendientePresupuestoTesoreria, iniciarPresupuestoTesoreria, cerrarPresupuestoTesoreria,
   type PendienteGastoTesoreria, type PendientePresupuestoTesoreria } from '../api/tesoreriaContinuidad.ts';
@@ -153,6 +153,20 @@ function TesoreriaFormulario({ actor, pagosHabilitados }: { actor: ActorTesoreri
 
 const mensaje = (error: unknown, alterno: string) => error instanceof Error ? error.message : alterno;
 const origenTexto: Record<OrigenTesoreria, string> = { PRESTAMO_SOCIOS: 'Préstamo de socios', APORTE_CAPITAL: 'Aporte de capital', INGRESOS_OPERACION: 'Ingresos de operación', OTRO_DOCUMENTADO: 'Otro origen documentado' };
+// A typed rejection received from this POST is the only authority to let the
+// same mounted screen correct a PIN. No permission is persisted or inferred
+// from GET 404, a network failure, or an unrelated HTTP error.
+const pinCorregible = (e: unknown) => e instanceof ApiError && e.status === 400
+  && ['PIN_INCORRECTO', 'PIN_FORMATOINVALIDO'].includes(e.codigo ?? '');
+const rechazoPin = (e: unknown) => e instanceof ApiError && e.status === 400
+  && ['PIN_INCORRECTO', 'PIN_FORMATOINVALIDO', 'PIN_BLOQUEADO', 'PIN_NOCONFIGURADO',
+    'PIN_ACTUALIZACIONREQUERIDA', 'PIN_CAMBIADOCONCURRENTEMENTE'].includes(e.codigo ?? '');
+async function consultarPinTesoreria(): Promise<EstadoPin> {
+  const r = await get<{ success: boolean; data: EstadoPin }>('/api/pin/estado');
+  if (!r.success || !estadoPinValido(r.data)) throw new Error('No pudimos confirmar el estado de tu PIN.');
+  return r.data;
+}
+const pinDisponible = (p: EstadoPin | null) => !!p?.configurado && !p.requiereActualizacion && !p.bloqueado;
 
 function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
   const [presupuesto, setPresupuesto] = useState<TesoreriaPresupuesto | null>(null);
@@ -160,6 +174,8 @@ function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
   const [origen, setOrigen] = useState<OrigenTesoreria>('PRESTAMO_SOCIOS'), [observacion, setObservacion] = useState('');
   const [pin, setPin] = useState(''), [error, setError] = useState(''), [ocupado, setOcupado] = useState(false);
   const [pendiente, setPendiente] = useState<PendientePresupuestoTesoreria | null>(null), [journalError, setJournalError] = useState(false);
+  const [correccionPin, setCorreccionPin] = useState<{ pendiente: PendientePresupuestoTesoreria; request: Omit<TesoreriaAsignacionRequest, 'pin'> } | null>(null);
+  const [pinEstado, setPinEstado] = useState<EstadoPin | null>(null);
   const activo = useRef(false), bloqueo = useRef(false);
   function mostrar(p: TesoreriaPresupuesto) { setPresupuesto(p); setTope(String(p.topeSolicitado)); setFondos(String(p.fondosAsignados)); }
   async function consultar() {
@@ -174,7 +190,7 @@ function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
         if (!revision) throw new Error('La declaración aún no aparece registrada. Conservamos su identificador; consulta de nuevo antes de guardar otra.');
         if (revision.tipo !== (p.tipo === 'PLANIFICAR' ? 'PLANIFICACION' : 'ASIGNACION') || revision.versionResultado <= p.versionEsperada)
           throw new Error('La declaración recibida requiere revisión. No vuelvas a guardarla.');
-        cerrarPresupuestoTesoreria(actor, p); setPendiente(null); mostrar(revision.presupuesto);
+        cerrarPresupuestoTesoreria(actor, p); setPendiente(null); setCorreccionPin(null); mostrar(revision.presupuesto);
       } else {
         const respuesta = await consultarPresupuestoTesoreria(actor);
         if (activo.current) mostrar(respuesta);
@@ -187,13 +203,14 @@ function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
     try { setPendiente(leerPendientePresupuestoTesoreria(actor)); void consultar(); }
     catch (e) { setError(mensaje(e, 'No pudimos recuperar la declaración.')); setJournalError(true); }
     const refrescar = () => { void consultar(); };
-    const sincronizar = () => { setPin(''); try { setPendiente(leerPendientePresupuestoTesoreria(actor)); } catch (e) { setJournalError(true); setError(mensaje(e, 'La declaración requiere revisión.')); } };
+    const sincronizar = () => { setPin(''); setCorreccionPin(null); setPinEstado(null); try { setPendiente(leerPendientePresupuestoTesoreria(actor)); } catch (e) { setJournalError(true); setError(mensaje(e, 'La declaración requiere revisión.')); } };
     window.addEventListener('xpay:tesoreria-presupuesto', refrescar); window.addEventListener('storage', sincronizar);
     return () => { activo.current = false; window.removeEventListener('xpay:tesoreria-presupuesto', refrescar); window.removeEventListener('storage', sincronizar); };
   }, []);
   async function guardar(tipo: 'PLANIFICAR' | 'ASIGNAR') {
     if (bloqueo.current || !presupuesto || pendiente || journalError || tipo === 'ASIGNAR' && !presupuesto.asignacionHabilitada) return;
-    setError('');
+    setError(''); setCorreccionPin(null);
+    let snapshot: { pendiente: PendientePresupuestoTesoreria; request: Omit<TesoreriaAsignacionRequest, 'pin'> } | null = null;
     try {
       if (!observacion.trim() || observacion.length > 1000 || /[\u0000-\u001f\u007f]/.test(observacion)) throw new Error('Agrega una nota de la declaración sin saltos de línea, de hasta 1000 caracteres.');
       const topeSolicitado = importeFormularioTesoreria(tope);
@@ -202,14 +219,54 @@ function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
       const p = iniciarPresupuestoTesoreria(actor, tipo, presupuesto.version);
       setPendiente(p);
       const request = { idOperacion: p.idOperacion, versionEsperada: p.versionEsperada, topeSolicitado, origen, observacion: observacion.trim(), fondosAsignados };
+      if (tipo === 'ASIGNAR') snapshot = { pendiente: p, request: { ...request } };
       bloqueo.current = true; setOcupado(true);
       const respuesta = tipo === 'PLANIFICAR' ? await planificarPresupuestoTesoreria(actor, request)
         : await asignarPresupuestoTesoreria(actor, { ...request, pin });
       if (!activo.current) return;
       if (respuesta.version <= p.versionEsperada) throw new Error('El servidor no confirmó la nueva versión del presupuesto. Consulta la declaración.');
       cerrarPresupuestoTesoreria(actor, p); setPendiente(null); mostrar(respuesta); setObservacion('');
-    } catch (e) { if (activo.current) setError(e instanceof HttpUncertainError ? 'Estamos confirmando tu declaración. No vuelvas a guardarla; consulta su resultado.' : mensaje(e, 'No pudimos confirmar la declaración.')); }
+    } catch (e) {
+      if (activo.current) {
+        setError(e instanceof HttpUncertainError ? 'Estamos confirmando tu declaración. No vuelvas a guardarla; consulta su resultado.' : mensaje(e, 'No pudimos confirmar la declaración.'));
+        if (snapshot && rechazoPin(e)) {
+          setCorreccionPin(pinCorregible(e) ? snapshot : null); setPinEstado(null);
+          try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+          catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+        }
+      }
+    }
     finally { if (activo.current) { bloqueo.current = false; setOcupado(false); setPin(''); } }
+  }
+  async function corregirAsignacion() {
+    if (bloqueo.current || journalError || !correccionPin || !pinDisponible(pinEstado) || !esPinValido(pin)) return;
+    const snapshot = correccionPin;
+    bloqueo.current = true; setOcupado(true); setError(''); setCorreccionPin(null);
+    try {
+      const actual = leerPendientePresupuestoTesoreria(actor);
+      if (actual?.idOperacion !== snapshot.pendiente.idOperacion || actual.tipo !== 'ASIGNAR')
+        throw new Error('La declaración pendiente cambió. Consulta su estado antes de continuar.');
+      const r = await asignarPresupuestoTesoreria(actor, { ...snapshot.request, pin });
+      if (!activo.current) return;
+      if (r.version <= snapshot.pendiente.versionEsperada) throw new Error('Consulta el resultado de la declaración antes de continuar.');
+      cerrarPresupuestoTesoreria(actor, snapshot.pendiente); setPendiente(null); mostrar(r); setObservacion('');
+    } catch (e) {
+      if (activo.current) {
+        setError(e instanceof HttpUncertainError ? 'Estamos confirmando tu declaración. No vuelvas a guardarla; consulta su resultado.' : mensaje(e, 'No pudimos confirmar la declaración.'));
+        if (rechazoPin(e)) {
+          setCorreccionPin(pinCorregible(e) ? snapshot : null); setPinEstado(null);
+          try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+          catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+        }
+      }
+    } finally { if (activo.current) { bloqueo.current = false; setOcupado(false); setPin(''); } }
+  }
+  async function refrescarPin() {
+    if (bloqueo.current) return;
+    bloqueo.current = true; setOcupado(true); setPin(''); setPinEstado(null);
+    try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+    catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+    finally { if (activo.current) { bloqueo.current = false; setOcupado(false); } }
   }
   return <section className="tesoreria-card" aria-labelledby="tesoreria-presupuesto">
     <div className="tesoreria-section-heading"><div><h2 id="tesoreria-presupuesto">Presupuesto de operación declarado</h2>
@@ -222,6 +279,13 @@ function PresupuestoManualTesoreria({ actor }: { actor: ActorTesoreria }) {
     <p className="tesoreria-muted">Disponible = fondos asignados − neto liquidado − reservas brutas activas − retenciones pendientes.</p>
     {pendiente && <p role="status" className="tesoreria-pendiente">Hay una declaración pendiente de confirmar. La consulta recupera el registro; no repite su envío.</p>}
     {error && <p role="alert" className="tesoreria-error">{error}</p>}
+    {pendiente?.tipo === 'ASIGNAR' && (correccionPin || pinEstado) && <button type="button" disabled={ocupado || journalError} onClick={() => void refrescarPin()}>Consultar PIN de la asignación</button>}
+    {pendiente?.tipo === 'ASIGNAR' && pinEstado && <div className="tesoreria-destino">
+      {!pinDisponible(pinEstado) ? <PinTransaccionalSection estadoInicial={pinEstado} compacto onActualizado={e => { setPinEstado(e); setPin(''); }} /> : correccionPin && <>
+        <p>El PIN fue rechazado antes de registrar la asignación. Puedes corregirlo con el mismo identificador y los mismos importes.</p>
+        <label>PIN para corregir la asignación<input type="password" inputMode="numeric" autoComplete="off" disabled={ocupado} value={pin} onChange={e => setPin(soloDigitosPin(e.target.value))} /></label>
+        <button type="button" disabled={ocupado || journalError || !esPinValido(pin)} onClick={() => void corregirAsignacion()}>Confirmar la misma asignación con otro PIN</button></>}
+    </div>}
     <form noValidate onSubmit={e => { e.preventDefault(); void guardar('PLANIFICAR'); }}>
       <fieldset className="tesoreria-linea" disabled={ocupado || !presupuesto || !!pendiente || journalError}><legend>Declaración manual</legend>
         <div className="tesoreria-declaracion-fields"><label>Tope solicitado (COP)<input value={tope} inputMode="decimal" maxLength={16} autoComplete="off" onChange={e => setTope(e.target.value)} /></label>
@@ -243,10 +307,11 @@ function GastosManualesTesoreria({ actor, calculo, lineas, pagosHabilitados }: {
   const [llave, setLlave] = useState(''), [destino, setDestino] = useState<TesoreriaDestino | null>(null);
   const [pin, setPin] = useState(''), [titularConfirmado, setTitularConfirmado] = useState(false), [pinEstado, setPinEstado] = useState<EstadoPin | null>(null);
   const [error, setError] = useState(''), [ocupado, setOcupado] = useState(false);
+  const [correccionPin, setCorreccionPin] = useState<{ pendiente: PendienteGastoTesoreria; gasto: TesoreriaGasto; destino: TesoreriaDestino } | null>(null);
   const activo = useRef(false), bloqueo = useRef(false);
   function aceptar(g: TesoreriaGasto, p: PendienteGastoTesoreria | null) {
     if (p && aceptarRecuperacionGastoTesoreria(actor, p, g)) setPendiente(null);
-    setGasto(g); setDestino(null); setLlave(''); setPin(''); setTitularConfirmado(false);
+    setGasto(g); setDestino(null); setLlave(''); setPin(''); setTitularConfirmado(false); setCorreccionPin(null);
     if (g.intento) window.dispatchEvent(new Event('xpay:tesoreria-presupuesto'));
   }
   async function recuperar() {
@@ -267,7 +332,7 @@ function GastosManualesTesoreria({ actor, calculo, lineas, pagosHabilitados }: {
     activo.current = true;
     try { const p = leerPendienteGastoTesoreria(actor); setPendiente(p); if (p) void recuperar(); }
     catch (e) { setJournalError(true); setError(mensaje(e, 'No pudimos recuperar el gasto pendiente.')); }
-    const cambio = () => { setDestino(null); setPin(''); setTitularConfirmado(false); try { const p = leerPendienteGastoTesoreria(actor); setPendiente(p); } catch (e) { setJournalError(true); setError(mensaje(e, 'La sesión u operación cambió. Actualiza la página.')); } };
+    const cambio = () => { setDestino(null); setPin(''); setTitularConfirmado(false); setCorreccionPin(null); setPinEstado(null); try { const p = leerPendienteGastoTesoreria(actor); setPendiente(p); } catch (e) { setJournalError(true); setError(mensaje(e, 'La sesión u operación cambió. Actualiza la página.')); } };
     window.addEventListener('storage', cambio);
     return () => { activo.current = false; window.removeEventListener('storage', cambio); };
   }, []);
@@ -301,15 +366,58 @@ function GastosManualesTesoreria({ actor, calculo, lineas, pagosHabilitados }: {
     if (bloqueo.current || !gasto || !destino || !pagosHabilitados || pendiente || journalError || !titularConfirmado || !esPinValido(pin)
       || !pinEstado?.configurado || pinEstado.requiereActualizacion || pinEstado.bloqueado) return;
     bloqueo.current = true; setOcupado(true); setError('');
+    let snapshot: { pendiente: PendienteGastoTesoreria; gasto: TesoreriaGasto; destino: TesoreriaDestino } | null = null;
     try {
       validarDestinoTesoreria(destino, gasto.netoProveedor);
       const p = await iniciarConfirmacionGastoTesoreria(actor, gasto, destino.idPreparacion);
       if (!activo.current) return;
       setPendiente(p);
+      snapshot = { pendiente: p, gasto: { ...gasto, lineas: gasto.lineas.map(l => ({ ...l })) }, destino: { ...destino } };
       const g = await confirmarGastoTesoreria(actor, gasto, destino, p.intencion.key, pin, titularConfirmado);
       if (activo.current) aceptar(g, p);
-    } catch (e) { if (activo.current) setError(e instanceof HttpUncertainError ? 'Estamos confirmando el pago. No lo repitas; consulta el resultado.' : mensaje(e, 'No pudimos confirmar el pago.')); }
+    } catch (e) {
+      if (activo.current) {
+        setError(e instanceof HttpUncertainError ? 'Estamos confirmando el pago. No lo repitas; consulta el resultado.' : mensaje(e, 'No pudimos confirmar el pago.'));
+        if (snapshot && rechazoPin(e)) {
+          setCorreccionPin(pinCorregible(e) ? snapshot : null); setPinEstado(null); setTitularConfirmado(false);
+          try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+          catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+        }
+      }
+    }
     finally { if (activo.current) { bloqueo.current = false; setOcupado(false); setPin(''); } }
+  }
+  async function corregirPago() {
+    if (bloqueo.current || journalError || !correccionPin || !pagosHabilitados || !pinDisponible(pinEstado)
+      || !titularConfirmado || !esPinValido(pin)) return;
+    const snapshot = correccionPin;
+    bloqueo.current = true; setOcupado(true); setError(''); setCorreccionPin(null);
+    try {
+      const actual = leerPendienteGastoTesoreria(actor);
+      if (actual?.tipo !== 'CONFIRMAR' || actual.idGasto !== snapshot.pendiente.idGasto
+        || actual.intencion.key !== snapshot.pendiente.intencion.key
+        || actual.intencion.preparacion !== snapshot.destino.idPreparacion)
+        throw new Error('La operación pendiente cambió. Consulta su estado antes de continuar.');
+      const g = await confirmarGastoTesoreria(actor, snapshot.gasto, snapshot.destino,
+        snapshot.pendiente.intencion.key, pin, titularConfirmado);
+      if (activo.current) aceptar(g, snapshot.pendiente);
+    } catch (e) {
+      if (activo.current) {
+        setError(e instanceof HttpUncertainError ? 'Estamos confirmando el pago. No lo repitas; consulta el resultado.' : mensaje(e, 'No pudimos confirmar el pago.'));
+        if (rechazoPin(e)) {
+          setCorreccionPin(pinCorregible(e) ? snapshot : null); setPinEstado(null); setTitularConfirmado(false);
+          try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+          catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+        }
+      }
+    } finally { if (activo.current) { bloqueo.current = false; setOcupado(false); setPin(''); } }
+  }
+  async function refrescarPin() {
+    if (bloqueo.current) return;
+    bloqueo.current = true; setOcupado(true); setPin(''); setPinEstado(null);
+    try { const estado = await consultarPinTesoreria(); if (activo.current) setPinEstado(estado); }
+    catch { if (activo.current) setError('No pudimos confirmar el estado de tu PIN. Consulta antes de continuar.'); }
+    finally { if (activo.current) { bloqueo.current = false; setOcupado(false); } }
   }
   async function consultarHistorial() {
     if (bloqueo.current) return;
@@ -329,7 +437,7 @@ function GastosManualesTesoreria({ actor, calculo, lineas, pagosHabilitados }: {
     } catch (e) { if (activo.current) setError(mensaje(e, 'No pudimos consultar el gasto.')); }
     finally { if (activo.current) { bloqueo.current = false; setOcupado(false); } }
   }
-  const pinListo = !!pinEstado?.configurado && !pinEstado.requiereActualizacion && !pinEstado.bloqueado;
+  const pinListo = pinDisponible(pinEstado);
   return <section className="tesoreria-card" aria-labelledby="tesoreria-registrar"><div className="tesoreria-section-heading">
     <div><h2 id="tesoreria-registrar">Registro y pago administrativo</h2><p>El gasto conserva los conceptos y los importes calculados por el servidor. Sus líneas no se modifican después del registro.</p></div>
     <button type="button" className="tesoreria-secondary" disabled={ocupado} onClick={() => void consultarHistorial()}>Consultar gastos registrados</button></div>
@@ -354,6 +462,10 @@ function GastosManualesTesoreria({ actor, calculo, lineas, pagosHabilitados }: {
           <label>PIN transaccional de 6 dígitos<input type="password" inputMode="numeric" autoComplete="off" value={pin} disabled={ocupado} onChange={e => setPin(soloDigitosPin(e.target.value))} /></label></>}
       </div>}
       {['BORRADOR', 'PREPARADO'].includes(gasto.estado) && !gasto.intento && <button type="button" className="tesoreria-primary" disabled={ocupado || !pagosHabilitados || !destino || !pinListo || !titularConfirmado || !esPinValido(pin) || !!pendiente || journalError} onClick={() => void confirmar()}>Confirmar pago administrativo</button>}
+      {correccionPin && !gasto.intento && <div className="tesoreria-pendiente"><p>El PIN fue rechazado antes de registrar el pago. Corrígelo y vuelve a confirmar el titular; se conservará el mismo identificador, destino e importe.</p>
+        <button type="button" disabled={ocupado || journalError} onClick={() => void refrescarPin()}>Consultar PIN del pago</button>
+        <button type="button" disabled={ocupado || !pagosHabilitados || !pinListo || !titularConfirmado || !esPinValido(pin) || journalError}
+          onClick={() => void corregirPago()}>Confirmar el mismo pago con otro PIN</button></div>}
     </div>}
     {!pagosHabilitados && <p role="note" className="tesoreria-pendiente"><strong>Preparación: pagos deshabilitados.</strong> Puedes preparar y consultar registros. El pago requiere habilitación del servidor y cobertura comprobada.</p>}
     {gastos.length > 0 && <div className="tesoreria-table-scroll"><table><caption>Gastos administrativos registrados</caption><thead><tr><th>Fecha</th><th>Estado</th><th>Neto</th><th>Consulta</th></tr></thead><tbody>{gastos.map(g => <tr key={g.idGasto}><th scope="row">{fmtDate(g.fechaCreacion)}</th><td>{g.estado}</td><td>{dinero(g.netoProveedor)}</td><td><button type="button" disabled={ocupado || !!pendiente && pendiente.idGasto !== g.idGasto || journalError} onClick={() => void verGasto(g.idGasto)}>Ver gasto</button></td></tr>)}</tbody></table></div>}
