@@ -58,6 +58,49 @@ public sealed class TesoreriaAporteTests
         Assert.Throws<InvalidOperationException>(()=>TesoreriaAporteService.ValidarPruebaBancaria(p,Payment,Account,119m));
     }
 
+    [Theory]
+    [InlineData(null)] [InlineData("")] [InlineData(" ")] [InlineData("\t")] [InlineData("LLAVE")]
+    public void Ausencia_de_referencia_o_marcador_LLAVE_exacto_permiten_la_misma_prueba_bancaria(string? referencia)
+    {
+        var p=Prueba();p.QrCodeReference=referencia;
+        TesoreriaAporteService.ValidarPruebaBancaria(p,Payment,Account,119m);
+    }
+
+    [Theory]
+    [InlineData("llave")] [InlineData("Llave")] [InlineData(" LLAVE")] [InlineData("LLAVE ")]
+    [InlineData("\tLLAVE")] [InlineData("LLAVE\n")] [InlineData("LLAVE123")]
+    [InlineData("CO.COM.VISI.TRXIDLLAVE")] [InlineData("CO.COM.VISI.TRXIDC0000000000000000")]
+    [InlineData("C0000000000000000")] [InlineData("referencia-invalida")]
+    public void Referencia_real_desconocida_o_variantes_del_marcador_no_se_convierten_en_transferencia_sin_QR(string referencia)
+    {
+        var p=Prueba();p.QrCodeReference=referencia;
+        Assert.Throws<InvalidOperationException>(()=>TesoreriaAporteService.ValidarPruebaBancaria(p,Payment,Account,119m));
+    }
+
+    [Theory]
+    [InlineData("id")] [InlineData("id_invalido")] [InlineData("id_vacio")] [InlineData("cuenta")]
+    [InlineData("estado")] [InlineData("direccion")] [InlineData("monto")] [InlineData("moneda")]
+    [InlineData("error_codigo")] [InlineData("error_descripcion")] [InlineData("importe_ausente")]
+    public void Marcador_LLAVE_no_omite_identidad_estado_importe_moneda_o_errores_de_la_prueba(string cambio)
+    {
+        var p=Prueba();p.QrCodeReference="LLAVE";
+        switch(cambio)
+        {
+            case "id":p.Id=Guid.NewGuid().ToString("D");break;
+            case "id_invalido":p.Id="sintetico-no-uuid";break;
+            case "id_vacio":p.Id=Guid.Empty.ToString("D");break;
+            case "cuenta":p.AccountId=Guid.NewGuid().ToString("D");break;
+            case "estado":p.Status="PROCESSING";break;
+            case "direccion":p.Direction="OUTBOUND";break;
+            case "monto":p.Amount!.Value=120m;break;
+            case "moneda":p.Amount!.Currency="USD";break;
+            case "error_codigo":p.Error=new(){ErrorCode="SYNTHETIC"};break;
+            case "error_descripcion":p.Error=new(){ErrorDescription="synthetic-error"};break;
+            case "importe_ausente":p.Amount=null;break;
+        }
+        Assert.Throws<InvalidOperationException>(()=>TesoreriaAporteService.ValidarPruebaBancaria(p,Payment,Account,119m));
+    }
+
     [Fact]
     public void Solo_pago_entrante_liquidado_sin_referencia_QR_es_elegible_y_recibo_no_tiene_wallet_o_id_crudo_publico()
     {

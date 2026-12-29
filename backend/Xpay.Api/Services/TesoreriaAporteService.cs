@@ -162,7 +162,10 @@ public sealed class TesoreriaAporteService(XpayDbContext db, IConfiguration conf
         if (!Guid.TryParse(p.Id, out var id) || id == Guid.Empty || id != Guid.Parse(paymentId)
             || !Guid.TryParse(p.AccountId, out var cuenta) || cuenta != Guid.Parse(accountId)
             || p.Status != "SETTLED" || p.Direction != "INBOUND" || p.Amount?.Currency != "COP"
-            || p.Amount.Value != valor || valor <= 0 || !string.IsNullOrWhiteSpace(p.QrCodeReference)
+            || p.Amount.Value != valor || valor <= 0
+            // Passport's exact LLAVE marker denotes a key transfer, not a QR
+            // reference. Do not normalize other values into an absent reference.
+            || (!string.IsNullOrWhiteSpace(p.QrCodeReference) && !string.Equals(p.QrCodeReference, "LLAVE", StringComparison.Ordinal))
             || p.Error?.ErrorCode is not null || p.Error?.ErrorDescription is not null)
             throw new InvalidOperationException("El banco no confirmó un ingreso liquidado y coherente para esta cuenta.");
     }

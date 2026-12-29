@@ -108,11 +108,35 @@ export function leerAportePendiente(actor: ActorTesoreria): TesoreriaAportePendi
     throw new Error('El registro pendiente del aporte requiere revisión. No lo vuelvas a registrar.');
   return p as TesoreriaAportePendiente;
 }
+export function exigirMismoAportePendiente(actor: ActorTesoreria, p: TesoreriaAportePendiente): void {
+  const actual = leerAportePendiente(actor);
+  if (!actual || actual.version !== p.version || actual.actor !== p.actor || actual.idOperacion !== p.idOperacion
+    || actual.idCaso !== p.idCaso || actual.huellaRevision !== p.huellaRevision || actual.valor !== p.valor
+    || actual.huella !== p.huella || actual.fecha !== p.fecha)
+    throw new Error('El registro pendiente cambió. Conserva su identificador y consulta el resultado.');
+}
 async function hashSnapshot(s: TesoreriaAporteSnapshot): Promise<string> {
   const value = JSON.stringify({ idCaso: s.idCaso, huellaRevision: s.huellaRevision.toUpperCase(), valorEsperado: s.valorEsperado,
     origen: s.origen, referenciaSoporte: s.referenciaSoporte, confirmoFondosEmpresa: s.confirmoFondosEmpresa });
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+}
+// A pending journal is continuity, never proof of failure or authorization.
+// Rebuild only its original request after a fresh case read and exact support
+// hash match. Nothing is saved, cleared, posted or assigned a new UUID here.
+export async function reconstruirSnapshotAportePendiente(actor: ActorTesoreria, p: TesoreriaAportePendiente,
+  caso: TesoreriaAporteCaso, referenciaSoporte: string): Promise<TesoreriaAporteSnapshot> {
+  exigirMismoAportePendiente(actor, p); validarCasoAporte(caso, p.idCaso);
+  if (!caso.puedeRegistrar || caso.moneda !== 'COP' || caso.valor !== p.valor
+    || caso.huellaRevision.toUpperCase() !== p.huellaRevision.toUpperCase())
+    throw new Error('El ingreso cambió o ya tiene una clasificación. Consulta el mismo registro antes de continuar.');
+  const snapshot: TesoreriaAporteSnapshot = { idCaso: p.idCaso, huellaRevision: p.huellaRevision, valorEsperado: p.valor,
+    origen: 'PRESTAMO_SOCIOS', referenciaSoporte, confirmoFondosEmpresa: true };
+  validarSnapshotAporte(snapshot);
+  const huella = await hashSnapshot(snapshot);
+  exigirMismoAportePendiente(actor, p);
+  if (huella !== p.huella) throw new Error('La referencia del soporte no coincide con el registro original. No se cambió su contenido.');
+  return Object.freeze(snapshot);
 }
 export async function iniciarAportePendiente(actor: ActorTesoreria, s: TesoreriaAporteSnapshot): Promise<TesoreriaAportePendiente> {
   const identity = exigirActorAportes(actor); validarSnapshotAporte(s);
@@ -130,11 +154,13 @@ export async function iniciarAportePendiente(actor: ActorTesoreria, s: Tesoreria
 }
 export async function aceptarReciboAporte(actor: ActorTesoreria, p: TesoreriaAportePendiente, r: TesoreriaAporteRecibo): Promise<void> {
   const identity = exigirActorAportes(actor); validarReciboAporte(r, p.idOperacion);
-  const actual = leerAportePendiente(actor);
   const huella = await hashSnapshot({ idCaso: r.idCaso, huellaRevision: p.huellaRevision, valorEsperado: r.valor,
     origen: r.origen, referenciaSoporte: r.referenciaSoporte, confirmoFondosEmpresa: true });
   exigirActorAportes(actor);
-  if (r.idCaso !== p.idCaso || r.valor !== p.valor || huella !== p.huella || actual?.idOperacion !== p.idOperacion || actual.huella !== p.huella)
+  if (r.idCaso !== p.idCaso || r.valor !== p.valor || huella !== p.huella)
     throw new Error('El recibo no corresponde al registro pendiente. Conservamos el identificador para revisión.');
+  // Re-read after hashing; another tab may have finished this receipt and
+  // started a different journal. No async gap is allowed before removal.
+  exigirMismoAportePendiente(actor, p);
   localStorage.removeItem(clave(identity));
 }

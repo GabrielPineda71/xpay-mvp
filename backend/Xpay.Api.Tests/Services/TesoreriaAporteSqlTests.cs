@@ -19,17 +19,20 @@ namespace Xpay.Api.Tests.Services;
 [Trait("Category","ContinuidadQaSql")]
 public sealed class TesoreriaAporteSqlTests
 {
-    [TesoreriaSqlFact]
-    public async Task Seis_confirmaciones_guardan_un_solo_prestamo_sin_wallet_o_presupuesto_y_replay_es_estable()
+    [TesoreriaSqlTheory]
+    [InlineData(null)] [InlineData("LLAVE")]
+    public async Task Seis_confirmaciones_guardan_un_solo_prestamo_sin_wallet_o_presupuesto_y_replay_es_estable(string? referencia)
     {
         if(!TesoreriaSqlPruebas.Conexion(out var cs)) return;
-        var f=await Fixture.Crear(cs); var r=f.Request();
+        var f=await Fixture.Crear(cs);f.Provider.Reference=referencia;var r=f.Request();
         await using var initial=f.Open(); var walletCount=await initial.Wallets.CountAsync(); var movementCount=await initial.WalletMovimientos.CountAsync();
         var budgets=await initial.TesoreriaPresupuestos.AsNoTracking().OrderBy(x=>x.IdCuentaOperativa).Select(x=>new{x.IdCuentaOperativa,x.FondosAsignados,x.TopeSolicitado,x.Version}).ToListAsync();
         var proof=await f.Proof(initial);
         var responses=await Task.WhenAll(Enumerable.Range(0,6).Select(async _=> { await using var db=f.Open();return await f.Service(db).RegistrarAsync(f.Actor,r,proof,default); }));
         Assert.Single(responses.Select(x=>x.IdAporte).Distinct()); Assert.Single(responses,x=>!x.YaAplicado);
         await using var check=f.Open();
+        var gets=f.Provider.Gets;var replay=await f.Service(check).RegistrarAsync(f.Actor,r,null,default);
+        Assert.True(replay.YaAplicado);Assert.Equal(responses[0].IdAporte,replay.IdAporte);Assert.Equal(gets,f.Provider.Gets);
         Assert.Equal(1,await check.TesoreriaAportes.CountAsync(x=>x.IdInbox==f.Case));
         Assert.Equal(1,await check.LedgerTransacciones.CountAsync(x=>x.CreadoPor==f.Actor&&x.TipoTransaccion=="TESORERIA_APORTE"));
         var receipt=await check.TesoreriaAportes.SingleAsync(x=>x.IdInbox==f.Case);
@@ -37,6 +40,8 @@ public sealed class TesoreriaAporteSqlTests
         Assert.Equal(2,moves.Count);Assert.Equal(f.Amount,moves.Where(x=>x.Naturaleza=="D").Sum(x=>x.Valor));Assert.Equal(f.Amount,moves.Where(x=>x.Naturaleza=="C").Sum(x=>x.Valor));
         var owner=await check.PassportInboundAsignaciones.SingleAsync(x=>x.PassportPaymentId==f.Payment);
         Assert.Equal(PassportInboundOwnershipService.TesoreriaAporte,owner.Producto);Assert.Equal(f.Case,owner.IdRecurso);
+        var inbox=await check.WalletRecargasBrebInbox.AsNoTracking().SingleAsync(x=>x.IdInbox==f.Case);
+        Assert.Null(inbox.ReferenciaQr);Assert.Null(inbox.IdWallet);Assert.Equal("OTRO_PRODUCTO",inbox.Motivo);
         Assert.Equal(walletCount,await check.Wallets.CountAsync());Assert.Equal(movementCount,await check.WalletMovimientos.CountAsync());
         Assert.Equal(budgets,await check.TesoreriaPresupuestos.AsNoTracking().OrderBy(x=>x.IdCuentaOperativa).Select(x=>new{x.IdCuentaOperativa,x.FondosAsignados,x.TopeSolicitado,x.Version}).ToListAsync());
         r.ReferenciaSoporte+=" alterado";
@@ -176,9 +181,9 @@ public sealed class TesoreriaAporteSqlTests
     }
     private sealed class Provider:IPassportPaymentClient
     {
-        internal int Gets,Posts;internal string Payment="",Change="";internal decimal Amount;internal Func<Task>? AfterGet;
+        internal int Gets,Posts;internal string Payment="",Change="";internal string? Reference;internal decimal Amount;internal Func<Task>? AfterGet;
         public Task<PassportPaymentResponse> CreateBrebPaymentAsync(PassportCreatePaymentRequest request,CancellationToken ct=default){Interlocked.Increment(ref Posts);throw new InvalidOperationException("No POST in an inflow classification.");}
         public async Task<PassportPaymentResponse> RetrievePaymentAsync(string id,CancellationToken ct=default)
-        {Interlocked.Increment(ref Gets);Assert.Equal(Payment,id);if(AfterGet is not null)await AfterGet();return new(){Id=Payment,AccountId=Change=="cuenta"?Guid.NewGuid().ToString("D"):Fixture.Account,Status=Change=="estado"?"PROCESSING":"SETTLED",Direction="INBOUND",Amount=new(){Value=Change=="valor"?Amount+1:Amount,Currency=Change=="moneda"?"USD":"COP"}};}
+        {Interlocked.Increment(ref Gets);Assert.Equal(Payment,id);if(AfterGet is not null)await AfterGet();return new(){Id=Payment,AccountId=Change=="cuenta"?Guid.NewGuid().ToString("D"):Fixture.Account,Status=Change=="estado"?"PROCESSING":"SETTLED",Direction="INBOUND",QrCodeReference=Reference,Amount=new(){Value=Change=="valor"?Amount+1:Amount,Currency=Change=="moneda"?"USD":"COP"}};}
     }
 }

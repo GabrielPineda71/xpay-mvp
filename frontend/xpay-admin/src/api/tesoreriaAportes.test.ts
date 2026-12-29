@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, get, post } from './client.ts';
-import { aceptarReciboAporte, APORTES_API, consultarOperacionAporte, iniciarAportePendiente, leerAportePendiente,
-  listarCasosAporte, registrarAporteEmpresa, validarCasoAporte, type TesoreriaAporteCaso, type TesoreriaAporteRecibo,
+import { aceptarReciboAporte, APORTES_API, consultarOperacionAporte, exigirMismoAportePendiente, iniciarAportePendiente, leerAportePendiente,
+  listarCasosAporte, registrarAporteEmpresa, reconstruirSnapshotAportePendiente, validarCasoAporte, type TesoreriaAporteCaso, type TesoreriaAporteRecibo,
   type TesoreriaAporteSnapshot } from './tesoreriaAportes.ts';
 import type { ActorTesoreria } from './tesoreria.ts';
 vi.mock('./client.ts', async () => ({ ...await vi.importActual<typeof import('./client.ts')>('./client.ts'), get: vi.fn(), post: vi.fn() }));
@@ -31,6 +31,25 @@ describe('Contrato y continuidad del aporte de empresa', () => {
     expect(leerAportePendiente(actor)?.idOperacion).toBe(p.idOperacion);
     await aceptarReciboAporte(actor, p, recibo(p.idOperacion)); expect(leerAportePendiente(actor)).toBeNull();
   });
+  it('no borra un journal nuevo que aparece mientras comprueba la huella del recibo anterior', async () => {
+    const p = await iniciarAportePendiente(actor, snapshot), original = crypto.subtle.digest.bind(crypto.subtle);
+    const nuevo = { ...p, idOperacion: crypto.randomUUID(), fecha: p.fecha + 1 }, raw = JSON.stringify(nuevo);
+    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (algorithm, data) => {
+      const result = await original(algorithm, data); localStorage.setItem('xpay_tesoreria_aporte:v1:701:702', raw); return result;
+    });
+    await expect(aceptarReciboAporte(actor, p, recibo(p.idOperacion))).rejects.toThrow('registro pendiente cambió');
+    spy.mockRestore(); expect(localStorage.getItem('xpay_tesoreria_aporte:v1:701:702')).toBe(raw);
+    expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
+  });
+  it('compara todos los campos del journal de forma síncrona antes de continuar', async () => {
+    const p = await iniciarAportePendiente(actor, snapshot), k = 'xpay_tesoreria_aporte:v1:701:702';
+    for (const cambio of [{ version: 2 }, { actor: '701:703' }, { idOperacion: crypto.randomUUID() }, { idCaso: 712 },
+      { huellaRevision: 'c'.repeat(64) }, { valor: 151 }, { huella: 'c'.repeat(64) }, { fecha: p.fecha + 1 }]) {
+      const raw = JSON.stringify({ ...p, ...cambio }); localStorage.setItem(k, raw);
+      expect(() => exigirMismoAportePendiente(actor, p)).toThrow(); expect(localStorage.getItem(k)).toBe(raw);
+    }
+    expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
+  });
   it('conserva un journal corrupto y rechaza otra operación', async () => {
     const k = 'xpay_tesoreria_aporte:v1:701:702'; localStorage.setItem(k, '{corrupto');
     expect(() => leerAportePendiente(actor)).toThrow('requiere revisión');
@@ -56,6 +75,30 @@ describe('Contrato y continuidad del aporte de empresa', () => {
     expect(() => validarCasoAporte({ ...caso, moneda: 'USD' })).toThrow('COP confirmado');
     expect(() => validarCasoAporte({ ...caso, valor: null })).toThrow('COP confirmado');
     expect(() => validarCasoAporte({ ...caso, fecha: '2026-01-02T12:00:00' })).toThrow('no confirmó');
+  });
+  it('reconstruye el contenido original sin escribir, crear UUID ni guardar soporte o PIN', async () => {
+    const p = await iniciarAportePendiente(actor, snapshot), raw = localStorage.getItem('xpay_tesoreria_aporte:v1:701:702');
+    const reconstruido = await reconstruirSnapshotAportePendiente(actor, p, caso, snapshot.referenciaSoporte);
+    expect(reconstruido).toEqual(snapshot); expect(Object.isFrozen(reconstruido)).toBe(true);
+    expect(leerAportePendiente(actor)?.idOperacion).toBe(p.idOperacion);
+    expect(localStorage.getItem('xpay_tesoreria_aporte:v1:701:702')).toBe(raw);
+    expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
+  });
+  it('no reconstruye otro soporte, caso, importe, revisión ni un ingreso cerrado', async () => {
+    const p = await iniciarAportePendiente(actor, snapshot);
+    await expect(reconstruirSnapshotAportePendiente(actor, p, caso, 'Documento sintético distinto')).rejects.toThrow('no coincide');
+    for (const cambio of [{ ...caso, idCaso: 712 }, { ...caso, valor: 151 }, { ...caso, huellaRevision: 'c'.repeat(64) }, { ...caso, puedeRegistrar: false }])
+      await expect(reconstruirSnapshotAportePendiente(actor, p, cambio, snapshot.referenciaSoporte)).rejects.toThrow();
+    expect(leerAportePendiente(actor)?.idOperacion).toBe(p.idOperacion); expect(post).not.toHaveBeenCalled();
+  });
+  it('un cambio de sesión mientras calcula la huella invalida la reconstrucción', async () => {
+    const p = await iniciarAportePendiente(actor, snapshot), original = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(async (algorithm, data) => {
+      const result = await original(algorithm, data); localStorage.setItem('xpay_token', 'synthetic-changed-session'); return result;
+    });
+    await expect(reconstruirSnapshotAportePendiente(actor, p, caso, snapshot.referenciaSoporte)).rejects.toThrow('sesión cambió');
+    spy.mockRestore(); expect(post).not.toHaveBeenCalled();
+    expect(localStorage.getItem('xpay_tesoreria_aporte:v1:701:702')).not.toContain('Documento');
   });
   it('una sesión o rol contable invalida la consulta antes de cualquier solicitud', async () => {
     localStorage.setItem('xpay_user', JSON.stringify({ ...actor, roles: ['SUPERUSUARIO', 'CONSULTA_CONTABLE_XPAY'] }));
