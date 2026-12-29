@@ -40,6 +40,7 @@ public sealed class ControlOperacionesFinancieras(IConfiguration config, IAmbien
     public const string ClaveUvbValor     = "XPAY_UVB_VALOR_COP";
     public const string ClaveUvbAnio      = "XPAY_UVB_ANIO";
     public const string ClaveTopeDiario   = "XPAY_TOPE_RETIRO_DIARIO_COP";
+    public const string ClaveTopeDiarioTesoreria = "XPAY_TESORERIA_TOPE_DIARIO_COP";
     public const int    TopeRetiroUvb     = 1000;
 
     internal const string MensajeNoDisponible  = "Operaciones financieras no disponibles en este momento.";
@@ -59,6 +60,25 @@ public sealed class ControlOperacionesFinancieras(IConfiguration config, IAmbien
         Lanzar(EvaluarRetiro(
             ambiente.EsProductivo, config[ClaveInterruptor], config[ClaveUvbValor], config[ClaveUvbAnio],
             config[ClaveTopeDiario], montoCop, acumuladoDiaCop, ahoraUtc));
+
+    // Company payments have their own daily ceiling. An absent key preserves
+    // the existing global limit; a present invalid value never disables it.
+    // The caller still calculates the same daily sum under the account lock.
+    public void ExigirPagoTesoreria(decimal montoCop, decimal acumuladoDiaCop, DateTime ahoraUtc) =>
+        Lanzar(EvaluarPagoTesoreria(
+            ambiente.EsProductivo, config[ClaveInterruptor], config[ClaveUvbValor], config[ClaveUvbAnio],
+            config[ClaveTopeDiario], config[ClaveTopeDiarioTesoreria], montoCop, acumuladoDiaCop, ahoraUtc));
+
+    internal static MotivoBloqueoFinanciero? EvaluarPagoTesoreria(
+        bool esProductivo, string? interruptor, string? uvbValor, string? uvbAnio,
+        string? topeGlobal, string? topeTesoreria, decimal montoCop, decimal acumuladoDiaCop, DateTime ahoraUtc)
+    {
+        if (EvaluarInterruptor(esProductivo, interruptor) is { } pausa) return pausa;
+        if (topeTesoreria is not null && !TryEnteroPositivo(topeTesoreria, out _))
+            return MotivoBloqueoFinanciero.ConfiguracionInvalida;
+        return EvaluarRetiro(esProductivo, interruptor, uvbValor, uvbAnio,
+            topeTesoreria ?? topeGlobal, montoCop, acumuladoDiaCop, ahoraUtc);
+    }
 
     // Inicio (UTC) del día calendario Colombia que contiene ahoraUtc.
     public static DateTime InicioDiaColombiaUtc(DateTime ahoraUtc) =>

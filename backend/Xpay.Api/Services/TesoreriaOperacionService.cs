@@ -117,7 +117,7 @@ public sealed class TesoreriaOperacionService(
                     && x.IdUsuarioActor == actor && x.FechaCreacion >= start && x.FechaCreacion < end
                     && x.Estado != "RECHAZADO" && x.Estado != "ERROR")
                 .SumAsync(x => (decimal?)x.NetoProveedor, ct) ?? 0m;
-            control.ExigirRetiro(gasto.NetoProveedor, daily, now);
+            control.ExigirPagoTesoreria(gasto.NetoProveedor, daily, now);
             snapshot.ExigirMargen(gasto.ReservaBruta);
             await ExigirPresupuesto(gasto, ct);
 

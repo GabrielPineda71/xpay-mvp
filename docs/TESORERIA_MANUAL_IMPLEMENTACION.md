@@ -40,6 +40,19 @@ operativa de XPAY configurada en servidor.
 - `POST gastos/{idGasto}/actualizar`: consulta un `payment_id` ya persistido.
   Una salida sin identificador permanece en revisión y conserva su reserva.
 
+## Límite diario de pagos de empresa
+
+`XPAY_TESORERIA_TOPE_DIARIO_COP` permite configurar un tope diario exclusivo
+para Tesorería, como entero positivo en COP. Si no existe, se conserva
+`XPAY_TOPE_RETIRO_DIARIO_COP`; si está presente pero vacía, inválida o no
+positiva, el pago se bloquea. El límite global de usuarios no se modifica.
+
+La confirmación, el primer envío y la recuperación aplican el mismo acumulado
+diario bajo los bloqueos existentes. Se conservan el interruptor financiero y
+el máximo de 1.000 UVB vigente por operación. Este tope no asigna presupuesto,
+no aporta liquidez ni sustituye la cobertura, el PIN o la confirmación del
+titular. Configurarlo requiere una acción separada del responsable del servidor.
+
 ## Persistencia y contabilidad
 
 Las tablas nuevas son aditivas y no amplían las FK de Wallet de los retiros

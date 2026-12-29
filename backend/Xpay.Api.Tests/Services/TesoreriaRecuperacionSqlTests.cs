@@ -4,6 +4,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xpay.Api.Common;
 using Xpay.Api.Data;
+using Xpay.Api.Exceptions;
 using Xpay.Api.Integrations.Passport;
 using Xpay.Api.Models;
 using Xpay.Api.Services;
@@ -79,6 +80,50 @@ public sealed class TesoreriaRecuperacionSqlTests
         // The known timeout intentionally retains its reservation for review.
     }
 
+    [TesoreriaSqlFact]
+    public async Task Tope_propio_rige_despacho_y_recuperacion_y_configuracion_invalida_conserva_reserva()
+    {
+        if (!TesoreriaSqlPruebas.Conexion(out var cs)) return;
+        // The normal user limit is below the synthetic company payment. Both
+        // recovery and first-send CAS must use the explicit company ceiling.
+        var allowed = await Fixture.Crear(cs); allowed.Limites("100", "200"); var sent = new Provider();
+        await using (var db = allowed.Abrir()) await allowed.Recovery(db, sent).ProcesarAsync(allowed.Intento);
+        await using (var check = allowed.Abrir())
+        {
+            Assert.Equal(1, sent.Posts);
+            Assert.Equal("ENVIADO_PASSPORT", (await check.TesoreriaIntentosPago.SingleAsync(x => x.IdIntento == allowed.Intento)).Estado);
+            Assert.Equal("ACTIVA", (await check.TesoreriaReservas.SingleAsync(x => x.IdIntento == allowed.Intento)).Estado);
+            await allowed.Handler(check).AplicarAsync(allowed.Intento, sent.Response(allowed.Resolution, "REJECTED"), "RECHAZADO");
+        }
+
+        var denied = await Fixture.Crear(cs); denied.Limites("500000", "100"); var notSent = new Provider();
+        await using (var db = denied.Abrir()) await denied.Recovery(db, notSent).ProcesarAsync(denied.Intento);
+        await using (var check = denied.Abrir())
+        {
+            var row = await check.TesoreriaIntentosPago.SingleAsync(x => x.IdIntento == denied.Intento);
+            Assert.Equal(0, notSent.Posts); Assert.Equal("ERROR", row.Estado);
+            Assert.Equal(TesoreriaRecuperacionService.LimiteActual, row.CodigoError);
+            Assert.Equal("LIBERADA", (await check.TesoreriaReservas.SingleAsync(x => x.IdIntento == denied.Intento)).Estado);
+        }
+
+        // An invalid setting is not evidence of a failed bank payment. The
+        // transaction must roll back instead of cancelling or sending it.
+        var invalid = await Fixture.Crear(cs); invalid.Limites("500000", "-1"); var noCalls = new Provider();
+        await using (var db = invalid.Abrir())
+            Assert.Equal(MotivoBloqueoFinanciero.ConfiguracionInvalida,
+                (await Assert.ThrowsAsync<OperacionFinancieraBloqueadaException>(() => invalid.Recovery(db, noCalls).ProcesarAsync(invalid.Intento))).Motivo);
+        await using (var check = invalid.Abrir())
+        {
+            var row = await check.TesoreriaIntentosPago.SingleAsync(x => x.IdIntento == invalid.Intento);
+            Assert.Equal(0, noCalls.Posts); Assert.Equal(0, noCalls.Gets);
+            Assert.Equal("PENDIENTE_ENVIO_PASSPORT", row.Estado); Assert.Null(row.FechaEnvioPassport);
+            Assert.Equal("ACTIVA", (await check.TesoreriaReservas.SingleAsync(x => x.IdIntento == invalid.Intento)).Estado);
+            Assert.Equal(0, await check.LedgerTransacciones.CountAsync(x => x.CreadoPor == invalid.Actor));
+        }
+        invalid.Limites("500000", "100");
+        await using (var cleanup = invalid.Abrir()) await invalid.Recovery(cleanup, noCalls).ProcesarAsync(invalid.Intento);
+    }
+
     private sealed class FixedClock(DateTimeOffset value) : TimeProvider { public override DateTimeOffset GetUtcNow() => value; }
     private sealed class Provider : IPassportPaymentClient
     {
@@ -112,6 +157,8 @@ public sealed class TesoreriaRecuperacionSqlTests
             [ControlOperacionesFinancieras.ClaveUvbAnio] = ColombiaTime.DesdeUtc(DateTime.UtcNow).Year.ToString(),
             [ControlOperacionesFinancieras.ClaveTopeDiario] = "500000", [PassportOptions.EnvOperationalAccountId] = Account,
             [PassportOptions.EnvOperationalCustomerId] = Customer, [PassportOptions.EnvBaseUrl] = "https://api.paas.sandbox.co.passportfintech.com" }).Build();
+        internal void Limites(string global, string? treasury)
+        { Config[ControlOperacionesFinancieras.ClaveTopeDiario] = global; Config[ControlOperacionesFinancieras.ClaveTopeDiarioTesoreria] = treasury; }
         internal XpayDbContext Abrir() => new(new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(connection).Options);
         private ControlOperacionesFinancieras Control() => new(Config, AmbienteXpayTests.Ambiente("Production"));
         internal TesoreriaContabilidadPago Handler(XpayDbContext db) => new(db, new(db, Config), Control(), Config, TimeProvider.System);

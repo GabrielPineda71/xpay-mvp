@@ -19,6 +19,6 @@ internal static class TesoreriaLimiteEnvio
                 && x.FechaCreacion >= start && x.FechaCreacion < end
                 && x.Estado != "RECHAZADO" && x.Estado != "ERROR")
             .SumAsync(x => (decimal?)x.NetoProveedor, ct) ?? 0m;
-        control.ExigirRetiro(row.NetoProveedor, daily, now);
+        control.ExigirPagoTesoreria(row.NetoProveedor, daily, now);
     }
 }
