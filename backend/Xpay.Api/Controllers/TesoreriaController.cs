@@ -23,20 +23,22 @@ public sealed class TesoreriaController(
         Response.Headers.CacheControl = "no-store";
         if (!ActorPermitido(out var actor)) return SinPermiso();
         if (config[ClavePreparacion] != "true")
-            return Ok(new { success = true, data = new { habilitada = false, pagosHabilitados = false } });
+            return Ok(new { success = true, data = new { habilitada = false, asignacionHabilitada = false, pagosHabilitados = false } });
         try
         {
             await ExigirAdministradorActualAsync(actor, ct);
+            var asignacion = TesoreriaCoberturaService.AsignacionDisponible(config);
             var pagos = config[TesoreriaCoberturaService.ClavePagos] == "true"
                 && config[TesoreriaCoberturaService.ClaveCobertura] == "true";
-            if (pagos)
+            if (asignacion || pagos)
             {
                 _ = await new TesoreriaAutorizacionService(db).ExigirAsync(actor, ct);
                 var source = await new TesoreriaCuentaService(db, config).ExigirAsync(ct);
-                pagos = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM dbo.tesoreria_control_cuenta WHERE id_control=1 AND version>=0").SingleAsync(ct) == 1;
+                var preparada = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM dbo.tesoreria_control_cuenta WHERE id_control=1 AND version>=0").SingleAsync(ct) == 1;
+                asignacion &= preparada; pagos &= preparada;
                 _ = await db.TesoreriaPresupuestos.AsNoTracking().Where(x => x.IdCuentaOperativa == source.IdCuentaOperativa).Take(1).ToListAsync(ct);
             }
-            return Ok(new { success = true, data = new { habilitada = true, pagosHabilitados = pagos } });
+            return Ok(new { success = true, data = new { habilitada = true, asignacionHabilitada = asignacion, pagosHabilitados = pagos } });
         }
         catch (UnauthorizedAccessException) { return SinPermiso(); }
         catch { return NoDisponible(); }

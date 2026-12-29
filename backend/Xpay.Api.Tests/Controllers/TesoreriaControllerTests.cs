@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -36,7 +37,10 @@ public sealed class TesoreriaControllerTests
     public async Task Preparation_is_closed_without_exact_opt_in_and_does_not_call_bank(string? flag)
     {
         var controller = Controller(flag, "ADMIN_XPAY");
-        Assert.IsType<OkObjectResult>(await controller.Configuracion(default));
+        var configResult = Assert.IsType<OkObjectResult>(await controller.Configuracion(default));
+        var data = JsonSerializer.SerializeToElement(configResult.Value).GetProperty("data");
+        Assert.False(data.GetProperty("asignacionHabilitada").GetBoolean());
+        Assert.False(data.GetProperty("pagosHabilitados").GetBoolean());
         Assert.IsType<NotFoundObjectResult>(await controller.Cuenta(default));
         Assert.IsType<NotFoundObjectResult>(await controller.Calcular(new TesoreriaGastoCalculoRequest(), default));
         Assert.Equal("no-store", controller.Response.Headers.CacheControl.ToString());

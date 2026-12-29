@@ -1,9 +1,15 @@
 using System.Globalization;
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xpay.Api.Common;
+using Xpay.Api.Controllers;
 using Xpay.Api.Data;
+using Xpay.Api.DTOs;
 using Xpay.Api.Exceptions;
 using Xpay.Api.Integrations.Passport;
 using Xpay.Api.Models;
@@ -124,6 +130,80 @@ public sealed class TesoreriaRecuperacionSqlTests
         await using (var cleanup = invalid.Abrir()) await invalid.Recovery(cleanup, noCalls).ProcesarAsync(invalid.Intento);
     }
 
+    [TesoreriaSqlFact]
+    public async Task Asignacion_con_PIN_y_banco_fresco_no_habilita_confirmacion_ni_worker_de_envios()
+    {
+        if (!TesoreriaSqlPruebas.Conexion(out var cs)) return;
+        var f = await Fixture.Crear(cs); f.Configuracion[TesoreriaCoberturaService.ClavePagos] = "false";
+        f.Configuracion[TesoreriaController.ClavePreparacion] = "true";
+        await using var db = f.Abrir();
+        db.PinesTransaccionales.Add(new() { IdUsuario = f.Actor, PinHash = BCrypt.Net.BCrypt.HashPassword("248601"),
+            LongitudPin = 6, Estado = EstadosPin.Activo, FechaCreacion = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+        var wallets = await db.Wallets.CountAsync(); var intents = await db.TesoreriaIntentosPago.CountAsync();
+        var store = new TesoreriaRegistroStore(db, TimeProvider.System); var auth = new TesoreriaAutorizacionService(db);
+        var accounts = new TesoreriaCuentaService(db, f.Configuracion); var bank = new AssignmentBank(db);
+        var source = await accounts.ExigirAsync(); var before = await store.LeerPresupuestoAsync(f.Actor, source.IdCuentaOperativa);
+        var coverage = new TesoreriaCoberturaService(db, f.Configuracion, bank, auth, accounts);
+        var provider = new Provider();
+        var operations = new TesoreriaOperacionService(db, null!, f.Pagos(db, provider), auth, accounts,
+            coverage, store, f.Configuracion, f.ControladorFinanciero, TimeProvider.System);
+        var controller = new TesoreriaOperacionController(db, f.Configuracion, auth, accounts, store, coverage, operations)
+        { ControllerContext = Context(f.Actor) };
+        var request = new AsignarTesoreriaPresupuestoRequest { IdOperacion = Guid.NewGuid(), VersionEsperada = before.Version,
+            TopeSolicitado = before.FondosAsignados + 100m, FondosAsignados = before.FondosAsignados + 100m,
+            Origen = "PRESTAMO_SOCIOS", Observacion = "Asignación sintética con envíos cerrados", Pin = "000000" };
+        Assert.IsType<BadRequestObjectResult>(await controller.Asignar(request, default));
+        Assert.Equal(0, bank.Reads);
+        bank.AfterRead = () => f.Configuracion[TesoreriaCoberturaService.ClaveCobertura] = "false";
+        request.Pin = "248601";
+        Assert.IsType<ConflictObjectResult>(await controller.Asignar(request, default));
+        Assert.Equal(before.FondosAsignados, (await store.LeerPresupuestoAsync(f.Actor, source.IdCuentaOperativa)).FondosAsignados);
+        Assert.False(await db.TesoreriaPresupuestoRevisiones.AnyAsync(x => x.IdOperacion == request.IdOperacion));
+        f.Configuracion[TesoreriaCoberturaService.ClaveCobertura] = "true"; bank.AfterRead = null;
+        request.Pin = "248601";
+        var result = Assert.IsType<OkObjectResult>(await controller.Asignar(request, default));
+        var body = JsonSerializer.SerializeToElement(result.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.True(body.GetProperty("data").GetProperty("asignacionHabilitada").GetBoolean());
+        Assert.Equal(request.FondosAsignados, (await store.LeerPresupuestoAsync(f.Actor, source.IdCuentaOperativa)).FondosAsignados);
+        Assert.True(bank.Reads >= 1); Assert.Equal(0, bank.UnderTransaction);
+        var configController = new TesoreriaController(db, f.Configuracion, null!) { ControllerContext = Context(f.Actor) };
+        var configResult = Assert.IsType<OkObjectResult>(await configController.Configuracion(default));
+        var configBody = JsonSerializer.SerializeToElement(configResult.Value, new JsonSerializerOptions(JsonSerializerDefaults.Web)).GetProperty("data");
+        Assert.True(configBody.GetProperty("asignacionHabilitada").GetBoolean());
+        Assert.False(configBody.GetProperty("pagosHabilitados").GetBoolean());
+        var pending = await db.TesoreriaIntentosPago.AsNoTracking().SingleAsync(x => x.IdIntento == f.Intento);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => operations.ConfirmarAsync(f.Actor, pending.IdGasto,
+            new() { IdOperacion = Guid.NewGuid(), IdPreparacion = pending.IdPreparacion, VersionEsperada = 1, TitularConfirmado = true }, null));
+        await f.Recovery(db, provider).ProcesarAsync(f.Intento);
+        Assert.Equal(0, provider.Posts); Assert.Equal(0, provider.Gets);
+        Assert.Equal(intents, await db.TesoreriaIntentosPago.CountAsync());
+        Assert.Equal(wallets, await db.Wallets.CountAsync());
+        Assert.Equal(0, await db.LedgerTransacciones.CountAsync(x => x.CreadoPor == f.Actor));
+        Assert.Equal("PENDIENTE_ENVIO_PASSPORT", (await db.TesoreriaIntentosPago.AsNoTracking().SingleAsync(x => x.IdIntento == f.Intento)).Estado);
+    }
+
+    private static ControllerContext Context(long actor) => new() { HttpContext = new DefaultHttpContext {
+        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("idUsuario", actor.ToString(CultureInfo.InvariantCulture)),
+            new Claim(ClaimTypes.Role, "SUPERUSUARIO")], "synthetic-test")) } };
+
+    private sealed class AssignmentBank(XpayDbContext db) : IPassportCustomerAccountClient
+    {
+        internal int Reads, UnderTransaction;
+        internal Action? AfterRead;
+        public Task<PassportAccountResponse> RetrieveAccountAsync(string id, CancellationToken cancellationToken = default)
+        {
+            Reads++; if (db.Database.CurrentTransaction is not null) UnderTransaction++;
+            AfterRead?.Invoke();
+            return Task.FromResult(new PassportAccountResponse { Id = Fixture.Account, CustomerId = Fixture.Customer,
+                Status = "ACTIVE", AvailableBalance = new() { Currency = "COP", Value = 1_000_000_000m },
+                PendingBalance = new() { Currency = "COP", Value = 0m } });
+        }
+        public Task<PassportCustomerResponse> LinkMerchantAsync(PassportLinkMerchantRequest r, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<PassportCustomerResponse> RetrieveCustomerAsync(string id, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<PassportAccountResponse> LinkAccountAsync(PassportLinkAccountRequest r, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
     private sealed class FixedClock(DateTimeOffset value) : TimeProvider { public override DateTimeOffset GetUtcNow() => value; }
     private sealed class Provider : IPassportPaymentClient
     {
@@ -147,7 +227,7 @@ public sealed class TesoreriaRecuperacionSqlTests
     private sealed class Fixture(string connection)
     {
         internal const string Account = "10000000-0000-4000-8000-000000000071";
-        private const string Customer = "20000000-0000-4000-8000-000000000071";
+        internal const string Customer = "20000000-0000-4000-8000-000000000071";
         internal Guid Intento { get; } = Guid.NewGuid();
         internal string Resolution { get; } = "qa-recovery-" + Guid.NewGuid().ToString("N");
         internal long Actor { get; private set; }
@@ -159,6 +239,8 @@ public sealed class TesoreriaRecuperacionSqlTests
             [PassportOptions.EnvOperationalCustomerId] = Customer, [PassportOptions.EnvBaseUrl] = "https://api.paas.sandbox.co.passportfintech.com" }).Build();
         internal void Limites(string global, string? treasury)
         { Config[ControlOperacionesFinancieras.ClaveTopeDiario] = global; Config[ControlOperacionesFinancieras.ClaveTopeDiarioTesoreria] = treasury; }
+        internal IConfiguration Configuracion => Config;
+        internal ControlOperacionesFinancieras ControladorFinanciero => Control();
         internal XpayDbContext Abrir() => new(new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(connection).Options);
         private ControlOperacionesFinancieras Control() => new(Config, AmbienteXpayTests.Ambiente("Production"));
         internal TesoreriaContabilidadPago Handler(XpayDbContext db) => new(db, new(db, Config), Control(), Config, TimeProvider.System);

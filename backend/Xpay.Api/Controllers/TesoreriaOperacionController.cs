@@ -20,8 +20,9 @@ public sealed class TesoreriaOperacionController(XpayDbContext db, IConfiguratio
 {
     private bool Pagos => config[TesoreriaCoberturaService.ClavePagos] == "true"
         && config[TesoreriaCoberturaService.ClaveCobertura] == "true";
+    private bool Asignacion => TesoreriaCoberturaService.AsignacionDisponible(config);
     private TesoreriaPresupuestoResponse Visible(TesoreriaPresupuestoResponse p) => p with
-    { AsignacionHabilitada = Pagos, MotivoBloqueo = Pagos ? null : TesoreriaRegistroStore.CoberturaPendiente };
+    { AsignacionHabilitada = Asignacion, MotivoBloqueo = Asignacion ? null : TesoreriaRegistroStore.CoberturaPendiente };
 
     [HttpGet("preflight")]
     public Task<IActionResult> Respaldo(CancellationToken ct) => Ejecutar(async (actor, cuenta) =>
@@ -59,9 +60,9 @@ public sealed class TesoreriaOperacionController(XpayDbContext db, IConfiguratio
             Response.Headers["Idempotency-Replayed"] = "true";
             return Visible((await store.ObtenerRevisionAsync(actor, cuenta, request.IdOperacion, ct)).Presupuesto);
         }
-        if (!Pagos) throw new InvalidOperationException("La asignación de fondos sigue pendiente de habilitación.");
+        if (!Asignacion) throw new InvalidOperationException("La asignación de fondos sigue pendiente de habilitación.");
         var proof = await Pin(actor, request.Pin, ct); request.Pin = null;
-        return await cobertura.EjecutarCoherenteAsync(actor, cuenta, async snapshot => {
+        return await cobertura.EjecutarAsignacionCoherenteAsync(actor, cuenta, async snapshot => {
             var reserved = await db.TesoreriaReservas.Where(x => x.IdCuentaOperativa == cuenta && x.Estado == "ACTIVA").SumAsync(x => (decimal?)x.Bruto, ct) ?? 0m;
             var settled = await db.TesoreriaIntentosPago.Where(x => x.IdCuentaOperativa == cuenta && x.Estado == "LIQUIDADO").SumAsync(x => (decimal?)x.NetoProveedor, ct) ?? 0m;
             var retained = await db.TesoreriaRetenciones.Where(x => x.IdCuentaOperativa == cuenta && x.Estado == "PENDIENTE").SumAsync(x => (decimal?)x.Valor, ct) ?? 0m;

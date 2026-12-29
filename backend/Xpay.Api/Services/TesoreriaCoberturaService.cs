@@ -77,11 +77,33 @@ public sealed class TesoreriaCoberturaService(XpayDbContext db, IConfiguration c
         throw new TesoreriaCorteCambiadoException();
     }
 
-    public async Task<T> EjecutarCoherenteAsync<T>(long actor, long cuenta,
-        Func<CoberturaSnapshot, Task<T>> action, CancellationToken ct = default)
+    public Task<T> EjecutarCoherenteAsync<T>(long actor, long cuenta,
+        Func<CoberturaSnapshot, Task<T>> action, CancellationToken ct = default) =>
+        EjecutarConCorteAsync(actor, cuenta, action, asignacion: false, ct);
+
+    // Only the budget-assignment controller uses this lane. It grants no send
+    // capability: confirmation, dispatch and recovery retain the payment gate.
+    internal Task<T> EjecutarAsignacionCoherenteAsync<T>(long actor, long cuenta,
+        Func<CoberturaSnapshot, Task<T>> action, CancellationToken ct = default) =>
+        EjecutarConCorteAsync(actor, cuenta, action, asignacion: true, ct);
+
+    internal static bool AsignacionDisponible(IConfiguration config) =>
+        config[TesoreriaControllerClavePreparacion] == "true" && config[ClaveCobertura] == "true"
+        && config[ControlOperacionesFinancieras.ClaveInterruptor] == "true";
+    private const string TesoreriaControllerClavePreparacion = "XPAY_TESORERIA_PREPARACION_HABILITADA";
+
+    private void ExigirHabilitacion(bool asignacion)
     {
-        if (config[ClaveCobertura] != "true" || config[ClavePagos] != "true")
-            throw new InvalidOperationException("La asignación y los pagos de Tesorería siguen pendientes de habilitación.");
+        if (asignacion ? !AsignacionDisponible(config) : config[ClaveCobertura] != "true" || config[ClavePagos] != "true")
+            throw new InvalidOperationException(asignacion
+                ? "La asignación requiere preparación y cobertura habilitadas; no autoriza envíos."
+                : "Los pagos de Tesorería siguen pendientes de habilitación.");
+    }
+
+    private async Task<T> EjecutarConCorteAsync<T>(long actor, long cuenta,
+        Func<CoberturaSnapshot, Task<T>> action, bool asignacion, CancellationToken ct)
+    {
+        ExigirHabilitacion(asignacion);
         if (db.Database.CurrentTransaction is not null)
             throw new InvalidOperationException("La cobertura necesita una transacción propia.");
         _ = await autorizacion.ExigirAsync(actor, ct);
@@ -89,9 +111,11 @@ public sealed class TesoreriaCoberturaService(XpayDbContext db, IConfiguration c
         if (source.IdCuentaOperativa != cuenta) throw new UnauthorizedAccessException();
         for (var retry = 0; retry < 3; retry++)
         {
+            ExigirHabilitacion(asignacion);
             await db.Database.OpenConnectionAsync(ct);
             var before = await LeerVersionAsync(db.Database.GetDbConnection(), null, ct);
             var available = await LeerBancoAsync(client, config, ct);
+            ExigirHabilitacion(asignacion);
             using var admission = TesoreriaAdmisiones.Marcar(db.Database.GetDbConnection(),
                 new(before, available, source.AccountIdFingerprint, source.Ambiente));
             Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction;
@@ -111,7 +135,9 @@ public sealed class TesoreriaCoberturaService(XpayDbContext db, IConfiguration c
                 tx.GetDbTransaction(), source.Ambiente, ct);
             var snapshot = new CoberturaSnapshot(cuenta, current, available, obligations);
             snapshot.ExigirMargen(0);
+            ExigirHabilitacion(asignacion);
             var result = await action(snapshot);
+            ExigirHabilitacion(asignacion);
             await tx.CommitAsync(ct);
             return result;
         }

@@ -4,7 +4,7 @@ import type { AuthUser } from '../auth/AuthContext.tsx';
 export const TESORERIA_API = '/api/admin/tesoreria';
 export const MAX_LINEAS_TESORERIA = 100;
 export type ActorTesoreria = Pick<AuthUser, 'idUsuario' | 'idPersona' | 'token' | 'roles' | 'estado' | 'requiereCambioClave'>;
-export interface TesoreriaConfig { habilitada: boolean; pagosHabilitados: boolean; }
+export interface TesoreriaConfig { habilitada: boolean; pagosHabilitados: boolean; asignacionHabilitada: boolean; }
 export interface TesoreriaCuenta {
   cuenta: { saldoDisponible: number | null; saldoPendiente: number | null; currency: 'COP'; consultadoEnUtc: string | null; estado: string; };
   disponibleParaGastos: null;
@@ -81,11 +81,12 @@ function validarLineas(lineas: TesoreriaLinea[]): void {
 }
 export async function consultarConfigTesoreria(actor: ActorTesoreria): Promise<TesoreriaConfig> {
   comprobarActor(actor);
-  const config = datos(await get<Envelope<TesoreriaConfig>>(TESORERIA_API + '/config'));
+  const config = datos(await get<Envelope<Omit<TesoreriaConfig, 'asignacionHabilitada'> & { asignacionHabilitada?: boolean }>>(TESORERIA_API + '/config'));
   comprobarActor(actor);
-  if (typeof config.habilitada !== 'boolean' || typeof config.pagosHabilitados !== 'boolean')
+  if (typeof config.habilitada !== 'boolean' || typeof config.pagosHabilitados !== 'boolean'
+    || config.asignacionHabilitada !== undefined && typeof config.asignacionHabilitada !== 'boolean')
     throw new Error('No pudimos confirmar la disponibilidad de Tesorería.');
-  return config;
+  return { ...config, asignacionHabilitada: config.asignacionHabilitada === true };
 }
 export async function consultarCuentaTesoreria(actor: ActorTesoreria): Promise<TesoreriaCuenta> {
   comprobarActor(actor);

@@ -8,10 +8,16 @@ son cantidades independientes. Ambos comienzan en cero.
 
 ## Contrato de aplicación
 
-Se conserva la preparación de `api/admin/tesoreria`. Los nuevos endpoints están
-cerrados por defecto mediante `XPAY_TESORERIA_PAGOS_HABILITADOS=true` exacto y
-requieren ADMIN_XPAY/SUPERUSUARIO actual, nunca Consulta contable, y cuenta
-operativa de XPAY configurada en servidor.
+Se conserva la preparación de `api/admin/tesoreria`. La asignación de presupuesto
+requiere preparación, cobertura e interruptor financiero habilitados y conserva
+PIN, saldo bancario actual, cuenta y exclusión de obligaciones. Puede realizarse
+mientras `XPAY_TESORERIA_PAGOS_HABILITADOS` sigue cerrado. La configuración expone
+`asignacionHabilitada` de forma independiente de `pagosHabilitados`.
+
+Confirmar un gasto, enviarlo y recuperarlo para envío requiere además
+`XPAY_TESORERIA_PAGOS_HABILITADOS=true` exacto. Asignar fondos nunca abre ese
+interruptor. Se requiere ADMIN_XPAY/SUPERUSUARIO actual, nunca Consulta contable,
+y cuenta operativa de XPAY configurada en servidor.
 
 - `GET presupuesto`: versión, tope planificado, fondos asignados, reservas
   brutas activas, neto pagado, retenciones pendientes y disponible del

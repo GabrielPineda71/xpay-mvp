@@ -15,7 +15,7 @@ const actor: AuthUser = { idUsuario: 801, idPersona: 802, usuario: 'administrado
 const base = '/api/admin/tesoreria', preparacionId = '11111111-1111-4111-8111-111111111111', intentoId = '22222222-2222-4222-8222-222222222222';
 const calculo: TesoreriaCalculo = { moneda: 'COP', totalBase: 1000, totalImpuestos: 190, totalRetenciones: 40, netoProveedor: 1150, reservaBruta: 1190,
   lineas: [{ concepto: 'Servicio de prueba', base: 1000, impuestos: 190, retenciones: 40, bruto: 1190, neto: 1150 }] };
-let presupuesto: TesoreriaPresupuesto, gasto: TesoreriaGasto | null, pagos: boolean;
+let presupuesto: TesoreriaPresupuesto, gasto: TesoreriaGasto | null, pagos: boolean, asignacion: boolean | undefined;
 const respuesta = <T,>(data: T) => ({ success: true, data });
 const postRuta = (ruta: string) => vi.mocked(post).mock.calls.filter(([r]) => r === base + ruta);
 const journals = () => Object.keys(localStorage).filter(k => k.startsWith('xpay_operacion_pendiente:') || k.startsWith('xpay_tesoreria_presupuesto:'));
@@ -36,14 +36,22 @@ async function prepararPago() {
   await u.click(screen.getByRole('button', { name: 'Validar destinatario' }));
   await screen.findByLabelText('PIN transaccional de 6 dígitos'); return u;
 }
+async function prepararAsignacion() {
+  const u = userEvent.setup(); await screen.findByLabelText('PIN para asignar fondos');
+  await u.clear(screen.getByLabelText('Tope solicitado (COP)')); await u.type(screen.getByLabelText('Tope solicitado (COP)'), '4000');
+  await u.clear(screen.getByLabelText('Fondos efectivamente asignados (COP)')); await u.type(screen.getByLabelText('Fondos efectivamente asignados (COP)'), '3000');
+  await u.type(screen.getByLabelText('Nota y soporte de la declaración'), 'Soporte de asignación sintético');
+  return u;
+}
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear(); estado.user = { ...actor, roles: [...actor.roles] };
   localStorage.setItem('xpay_user', JSON.stringify(estado.user)); localStorage.setItem('xpay_token', actor.token);
-  pagos = false; gasto = null;
+  pagos = false; asignacion = false; gasto = null;
   presupuesto = { idCuentaOperativa: 811, version: 0, topeSolicitado: 0, fondosAsignados: 0, reservasBrutasActivas: 0, netoLiquidado: 0, retencionesPendientes: 0, disponiblePresupuesto: 0,
     moneda: 'COP', modo: 'DECLARACION_ADMINISTRADOR', asignacionHabilitada: false, motivoBloqueo: 'COBERTURA_PENDIENTE' };
   vi.mocked(get).mockImplementation(async ruta => {
-    if (ruta === base + '/config') return respuesta({ habilitada: true, pagosHabilitados: pagos }) as never;
+    if (ruta === base + '/config') return respuesta({ habilitada: true, pagosHabilitados: pagos,
+      ...(asignacion === undefined ? {} : { asignacionHabilitada: asignacion }) }) as never;
     if (ruta === base + '/cuenta') return respuesta({ cuenta: { saldoDisponible: 88888, saldoPendiente: null, currency: 'COP', consultadoEnUtc: '2026-01-02T12:00:00Z', estado: 'ACTIVE' }, disponibleParaGastos: null, estado: 'CONCILIACION_PENDIENTE' }) as never;
     if (ruta === base + '/presupuesto') return respuesta(presupuesto) as never;
     if (ruta.startsWith(base + '/presupuesto/operaciones/')) return respuesta({ idOperacion: ruta.slice(ruta.lastIndexOf('/') + 1), tipo: 'PLANIFICACION', versionResultado: presupuesto.version, presupuesto }) as never;
@@ -59,6 +67,13 @@ beforeEach(() => {
       const r = body as { idOperacion: string; topeSolicitado: number };
       expect(leerPendientePresupuestoTesoreria(actor)?.idOperacion).toBe(r.idOperacion);
       presupuesto = { ...presupuesto, version: presupuesto.version + 1, topeSolicitado: r.topeSolicitado };
+      return respuesta(presupuesto) as never;
+    }
+    if (ruta === base + '/presupuesto/asignar') {
+      const r = body as { idOperacion: string; topeSolicitado: number; fondosAsignados: number };
+      expect(leerPendientePresupuestoTesoreria(actor)?.idOperacion).toBe(r.idOperacion);
+      presupuesto = { ...presupuesto, version: presupuesto.version + 1, topeSolicitado: r.topeSolicitado,
+        fondosAsignados: r.fondosAsignados, disponiblePresupuesto: r.fondosAsignados };
       return respuesta(presupuesto) as never;
     }
     if (ruta === base + '/gastos') {
@@ -230,6 +245,7 @@ describe('Tesorería manual', () => {
     expect(vi.mocked(post).mock.calls.filter(([r]) => r.endsWith('/confirmar'))).toHaveLength(1); expect(leerPendienteGastoTesoreria(actor)?.intencion.key).toBe(p.intencion.key);
   });
   it('corrige el PIN de asignación conservando la declaración, sus importes y el mismo UUID', async () => {
+    asignacion = true;
     presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
     const original = vi.mocked(post).getMockImplementation()!; let assignments = 0;
     vi.mocked(post).mockImplementation(async (...args) => {
@@ -252,6 +268,64 @@ describe('Tesorería manual', () => {
     const [first, second] = calls.map(call => call[1] as Record<string, unknown>);
     expect({ ...first, pin: undefined }).toEqual({ ...second, pin: undefined }); expect(first.idOperacion).toBe(second.idOperacion);
     expect(calls[0][2]).toEqual(calls[1][2]); expect(journals()).toHaveLength(0);
+  });
+  it('permite asignar con PIN y cobertura mientras destinatario y pagos siguen cerrados', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    render(<AdminTesoreriaPage />); const u = await prepararAsignacion();
+    const asignar = screen.getByRole('button', { name: 'Asignar fondos declarados' });
+    expect(asignar).toBeDisabled(); expect(post).not.toHaveBeenCalled();
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '58204'); expect(asignar).toBeDisabled();
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '1'); expect(asignar).toBeEnabled();
+    expect(post).not.toHaveBeenCalled(); await u.click(asignar);
+    await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    expect(postRuta('/presupuesto/asignar')).toHaveLength(1);
+    expect(postRuta('/presupuesto/asignar')[0][1]).toEqual({ idOperacion: expect.any(String), versionEsperada: 0,
+      topeSolicitado: 4000, fondosAsignados: 3000, origen: 'PRESTAMO_SOCIOS', observacion: 'Soporte de asignación sintético', pin: '582041' });
+    expect(journals()).toHaveLength(0); expect(screen.getByLabelText('PIN para asignar fondos')).toHaveValue('');
+    await calcularYGuardar(); await screen.findByRole('heading', { name: 'Gasto registrado' });
+    expect(screen.getByRole('button', { name: 'Validar destinatario' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Confirmar pago administrativo' })).toBeDisabled();
+    expect(screen.getByLabelText('Llave del proveedor')).toBeDisabled();
+    expect(vi.mocked(post).mock.calls.some(([ruta]) => ruta.endsWith('/destino') || ruta.endsWith('/confirmar'))).toBe(false);
+  });
+  it.each([false, undefined])('no asigna si el indicador independiente de configuración es %s', async valor => {
+    asignacion = valor; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    render(<AdminTesoreriaPage />); await screen.findByText('Modo: Declaración del administrador · Versión 0');
+    expect(screen.getByRole('button', { name: 'Asignar fondos declarados' })).toBeDisabled();
+    expect(screen.queryByLabelText('PIN para asignar fondos')).not.toBeInTheDocument(); expect(post).not.toHaveBeenCalled();
+  });
+  it('mantiene la asignación cerrada si la cobertura del presupuesto no está habilitada', async () => {
+    asignacion = true; render(<AdminTesoreriaPage />);
+    await screen.findByText('Modo: Declaración del administrador · Versión 0');
+    expect(screen.getByRole('button', { name: 'Asignar fondos declarados' })).toBeDisabled();
+    expect(screen.queryByLabelText('PIN para asignar fondos')).not.toBeInTheDocument(); expect(post).not.toHaveBeenCalled();
+  });
+  it('recupera la asignación incierta por el mismo UUID con pagos cerrados, sin otro POST ni guardar el PIN', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    const original = vi.mocked(post).getMockImplementation()!, originalGet = vi.mocked(get).getMockImplementation()!;
+    vi.mocked(post).mockImplementation(async (...args) => {
+      const r = await original(...args); if (args[0].endsWith('/asignar')) throw new HttpUncertainError('Respuesta perdida sintética'); return r;
+    });
+    vi.mocked(get).mockImplementation(async ruta => ruta.startsWith(base + '/presupuesto/operaciones/')
+      ? respuesta({ idOperacion: ruta.slice(ruta.lastIndexOf('/') + 1), tipo: 'ASIGNACION', versionResultado: presupuesto.version, presupuesto }) as never
+      : originalGet(ruta));
+    const vista = render(<AdminTesoreriaPage />); const u = await prepararAsignacion();
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '582041');
+    await u.click(screen.getByRole('button', { name: 'Asignar fondos declarados' }));
+    await screen.findByText(/Estamos confirmando tu declaración/); const pendiente = leerPendientePresupuestoTesoreria(actor)!;
+    expect(pendiente.tipo).toBe('ASIGNAR'); expect(postRuta('/presupuesto/asignar')).toHaveLength(1);
+    expect(journals().map(k => localStorage.getItem(k)).join()).not.toMatch(/582041|Soporte de asignación|fondosAsignados/);
+    vista.unmount(); render(<AdminTesoreriaPage />);
+    await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    expect(get).toHaveBeenCalledWith(base + '/presupuesto/operaciones/' + pendiente.idOperacion);
+    expect(postRuta('/presupuesto/asignar')).toHaveLength(1); expect(journals()).toHaveLength(0);
+  });
+  it('el rol contable no obtiene acceso de asignación aunque la configuración lo habilite', () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true };
+    estado.user = { ...actor, roles: ['ADMIN_XPAY', 'CONSULTA_CONTABLE_XPAY'] };
+    localStorage.setItem('xpay_user', JSON.stringify(estado.user)); render(<AdminTesoreriaPage />);
+    expect(screen.getByRole('alert')).toHaveTextContent('No tienes acceso a esta sección.');
+    expect(get).not.toHaveBeenCalled(); expect(post).not.toHaveBeenCalled();
   });
   it('descarta destinatario vencido antes de solicitar PIN o confirmar', async () => {
     pagos = true; const original = vi.mocked(post).getMockImplementation()!;
