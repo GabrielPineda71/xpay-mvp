@@ -67,6 +67,14 @@ public sealed class BloqueoFinancieroInterceptor(ControlOperacionesFinancieras c
             {
                 case LedgerTransaccion or LedgerMovimiento or WalletMovimiento:
                     return true;
+                case TesoreriaReserva or TesoreriaRetencion:
+                    return true;
+                case TesoreriaPresupuesto when e.State == EntityState.Modified
+                    && Cambio(e, nameof(TesoreriaPresupuesto.FondosAsignados)):
+                    return true;
+                case TesoreriaPresupuesto when e.State == EntityState.Added
+                    && (decimal)e.Property(nameof(TesoreriaPresupuesto.FondosAsignados)).CurrentValue! != 0m:
+                    return true;
                 case WalletSaldo when e.State == EntityState.Added:
                     if (ColumnasSaldo.Any(c => (decimal)e.Property(c).CurrentValue! != 0m)) return true;
                     break;

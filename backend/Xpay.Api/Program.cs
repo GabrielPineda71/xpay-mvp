@@ -27,9 +27,26 @@ builder.Services.AddControllers(o =>
 // SaveChanges cualquier escritura de dinero u obligaciones con el interruptor
 // XPAY_OPERACIONES_FINANCIERAS_HABILITADAS cerrado (ver ControlOperacionesFinancieras).
 builder.Services.AddSingleton<BloqueoFinancieroInterceptor>();
+builder.Services.AddScoped<TesoreriaTransaccionControl>();
+builder.Services.AddScoped<TesoreriaTransaccionInterceptor>();
+builder.Services.AddScoped<TesoreriaComandoInterceptor>();
+builder.Services.AddScoped<TesoreriaGuardarInterceptor>();
 builder.Services.AddDbContext<XpayDbContext>((sp, options) =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("XpayConnection"))
-        .AddInterceptors(sp.GetRequiredService<BloqueoFinancieroInterceptor>()));
+        .AddInterceptors(sp.GetRequiredService<BloqueoFinancieroInterceptor>(),
+            sp.GetRequiredService<TesoreriaGuardarInterceptor>(),
+            sp.GetRequiredService<TesoreriaTransaccionInterceptor>(),
+            sp.GetRequiredService<TesoreriaComandoInterceptor>()));
+builder.Services.AddScoped<TesoreriaAutorizacionService>();
+builder.Services.AddScoped<TesoreriaCuentaService>();
+builder.Services.AddScoped<TesoreriaRegistroStore>();
+builder.Services.AddScoped<TesoreriaCoberturaService>();
+builder.Services.AddScoped<TesoreriaOperacionService>();
+builder.Services.AddScoped<ITesoreriaPagoIntentoStore, TesoreriaPagoIntentoStore>();
+builder.Services.AddScoped<ITesoreriaContabilidadPago, TesoreriaContabilidadPago>();
+builder.Services.AddScoped<TesoreriaPagoBancarioService>();
+builder.Services.AddScoped<TesoreriaRecuperacionService>();
+builder.Services.AddHostedService<TesoreriaRecuperacionWorker>();
 
 builder.Services.AddScoped<RegistroUsuarioFinalService>();
 builder.Services.AddScoped<RegistroInicialService>();

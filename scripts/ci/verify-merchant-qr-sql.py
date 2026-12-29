@@ -13,6 +13,11 @@ from xml.etree import ElementTree as ET
 
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 REQUIRED = {
+    "TesoreriaRegistroSqlTests": 4,
+    "TesoreriaMigracionSqlTests": 5,
+    "TesoreriaContabilidadPagoSqlTests": 6,
+    "TesoreriaCoberturaConcurrenciaSqlTests": 2,
+    "TesoreriaRecuperacionSqlTests": 3,
     "AccesoNegocioInvitacionSqlTests": 21,
     "AccesoNegocioMigracionSqlTests": 18,
     "BrebDestinoOperacionSqlTests": 57,
