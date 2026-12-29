@@ -190,12 +190,13 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
   const [pendiente, setPendiente] = useState<PendientePresupuestoTesoreria | null>(null), [journalError, setJournalError] = useState(false);
   const [correccionPin, setCorreccionPin] = useState<{ pendiente: PendientePresupuestoTesoreria; request: Omit<TesoreriaAsignacionRequest, 'pin'> } | null>(null);
   const [pinEstado, setPinEstado] = useState<EstadoPin | null>(null);
+  const [acuse, setAcuse] = useState<{ tipo: 'PLANIFICACION' | 'ASIGNACION'; modo: 'DIRECTO' | 'PIN_CORREGIDO' | 'RECUPERADO' } | null>(null);
   const activo = useRef(false), bloqueo = useRef(false);
   const asignacionPermitida = asignacionHabilitada && presupuesto?.asignacionHabilitada === true;
   function mostrar(p: TesoreriaPresupuesto) { setPresupuesto(p); setTope(String(p.topeSolicitado)); setFondos(String(p.fondosAsignados)); }
   async function consultar() {
     if (bloqueo.current) return;
-    bloqueo.current = true; setOcupado(true); setError(''); setPin('');
+    bloqueo.current = true; setOcupado(true); setError(''); setPin(''); setAcuse(null);
     try {
       const p = leerPendientePresupuestoTesoreria(actor);
       if (activo.current) setPendiente(p);
@@ -206,6 +207,7 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
         if (revision.tipo !== (p.tipo === 'PLANIFICAR' ? 'PLANIFICACION' : 'ASIGNACION') || revision.versionResultado <= p.versionEsperada)
           throw new Error('La declaración recibida requiere revisión. No vuelvas a guardarla.');
         cerrarPresupuestoTesoreria(actor, p); setPendiente(null); setCorreccionPin(null); mostrar(revision.presupuesto);
+        setAcuse({ tipo: revision.tipo, modo: 'RECUPERADO' });
       } else {
         const respuesta = await consultarPresupuestoTesoreria(actor);
         if (activo.current) mostrar(respuesta);
@@ -218,29 +220,30 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
     try { setPendiente(leerPendientePresupuestoTesoreria(actor)); void consultar(); }
     catch (e) { setError(mensaje(e, 'No pudimos recuperar la declaración.')); setJournalError(true); }
     const refrescar = () => { void consultar(); };
-    const sincronizar = () => { setPin(''); setCorreccionPin(null); setPinEstado(null); try { setPendiente(leerPendientePresupuestoTesoreria(actor)); } catch (e) { setJournalError(true); setError(mensaje(e, 'La declaración requiere revisión.')); } };
+    const sincronizar = () => { setPin(''); setCorreccionPin(null); setPinEstado(null); setAcuse(null); try { setPendiente(leerPendientePresupuestoTesoreria(actor)); } catch (e) { setJournalError(true); setError(mensaje(e, 'La declaración requiere revisión.')); } };
     window.addEventListener('xpay:tesoreria-presupuesto', refrescar); window.addEventListener('storage', sincronizar);
     return () => { activo.current = false; window.removeEventListener('xpay:tesoreria-presupuesto', refrescar); window.removeEventListener('storage', sincronizar); };
   }, []);
   async function guardar(tipo: 'PLANIFICAR' | 'ASIGNAR') {
     if (bloqueo.current || !presupuesto || pendiente || journalError || tipo === 'ASIGNAR' && !asignacionPermitida) return;
-    setError(''); setCorreccionPin(null);
+    setError(''); setCorreccionPin(null); setAcuse(null);
     let snapshot: { pendiente: PendientePresupuestoTesoreria; request: Omit<TesoreriaAsignacionRequest, 'pin'> } | null = null;
     try {
       if (!observacion.trim() || observacion.length > 1000 || /[\u0000-\u001f\u007f]/.test(observacion)) throw new Error('Agrega una nota de la declaración sin saltos de línea, de hasta 1000 caracteres.');
       const topeSolicitado = importeFormularioTesoreria(tope);
       const fondosAsignados = tipo === 'ASIGNAR' ? importeFormularioTesoreria(fondos) : presupuesto.fondosAsignados;
       if (tipo === 'ASIGNAR' && !esPinValido(pin)) throw new Error('El PIN transaccional debe tener 6 dígitos.');
+      bloqueo.current = true; setOcupado(true);
       const p = iniciarPresupuestoTesoreria(actor, tipo, presupuesto.version);
       setPendiente(p);
       const request = { idOperacion: p.idOperacion, versionEsperada: p.versionEsperada, topeSolicitado, origen, observacion: observacion.trim(), fondosAsignados };
       if (tipo === 'ASIGNAR') snapshot = { pendiente: p, request: { ...request } };
-      bloqueo.current = true; setOcupado(true);
       const respuesta = tipo === 'PLANIFICAR' ? await planificarPresupuestoTesoreria(actor, request)
         : await asignarPresupuestoTesoreria(actor, { ...request, pin });
       if (!activo.current) return;
       if (respuesta.version <= p.versionEsperada) throw new Error('El servidor no confirmó la nueva versión del presupuesto. Consulta la declaración.');
       cerrarPresupuestoTesoreria(actor, p); setPendiente(null); mostrar(respuesta); setObservacion('');
+      setAcuse({ tipo: tipo === 'ASIGNAR' ? 'ASIGNACION' : 'PLANIFICACION', modo: 'DIRECTO' });
     } catch (e) {
       if (activo.current) {
         setError(e instanceof HttpUncertainError ? 'Estamos confirmando tu declaración. No vuelvas a guardarla; consulta su resultado.' : mensaje(e, 'No pudimos confirmar la declaración.'));
@@ -256,7 +259,7 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
   async function corregirAsignacion() {
     if (bloqueo.current || journalError || !asignacionPermitida || !correccionPin || !pinDisponible(pinEstado) || !esPinValido(pin)) return;
     const snapshot = correccionPin;
-    bloqueo.current = true; setOcupado(true); setError(''); setCorreccionPin(null);
+    bloqueo.current = true; setOcupado(true); setError(''); setCorreccionPin(null); setAcuse(null);
     try {
       const actual = leerPendientePresupuestoTesoreria(actor);
       if (actual?.idOperacion !== snapshot.pendiente.idOperacion || actual.tipo !== 'ASIGNAR')
@@ -265,6 +268,7 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
       if (!activo.current) return;
       if (r.version <= snapshot.pendiente.versionEsperada) throw new Error('Consulta el resultado de la declaración antes de continuar.');
       cerrarPresupuestoTesoreria(actor, snapshot.pendiente); setPendiente(null); mostrar(r); setObservacion('');
+      setAcuse({ tipo: 'ASIGNACION', modo: 'PIN_CORREGIDO' });
     } catch (e) {
       if (activo.current) {
         setError(e instanceof HttpUncertainError ? 'Estamos confirmando tu declaración. No vuelvas a guardarla; consulta su resultado.' : mensaje(e, 'No pudimos confirmar la declaración.'));
@@ -294,6 +298,14 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
     <p className="tesoreria-muted">Disponible = fondos asignados − neto liquidado − reservas brutas activas − retenciones pendientes.</p>
     {pendiente && <p role="status" className="tesoreria-pendiente">Hay una declaración pendiente de confirmar. La consulta recupera el registro; no repite su envío.</p>}
     {error && <p role="alert" className="tesoreria-error">{error}</p>}
+    {acuse && presupuesto && <div role="status" className="tesoreria-destino">
+      <strong>{acuse.tipo === 'PLANIFICACION'
+        ? acuse.modo === 'RECUPERADO' ? 'Tope planificado recuperado y confirmado.' : 'Tope planificado guardado.'
+        : acuse.modo === 'RECUPERADO' ? 'Asignación recuperada y confirmada.'
+          : acuse.modo === 'PIN_CORREGIDO' ? 'Fondos asignados confirmados tras corregir el PIN.' : 'Fondos asignados confirmados.'}</strong>
+      <p>Tope actual: {dinero(presupuesto.topeSolicitado)}. Fondos asignados actuales: {dinero(presupuesto.fondosAsignados)}. Disponible actual: {dinero(presupuesto.disponiblePresupuesto)}.</p>
+      {acuse.tipo === 'PLANIFICACION' && <p>Guardar el tope planificado no asigna fondos.</p>}
+    </div>}
     {pendiente?.tipo === 'ASIGNAR' && (correccionPin || pinEstado) && <button type="button" disabled={ocupado || journalError} onClick={() => void refrescarPin()}>Consultar PIN de la asignación</button>}
     {pendiente?.tipo === 'ASIGNAR' && pinEstado && <div className="tesoreria-destino">
       {!pinDisponible(pinEstado) ? <PinTransaccionalSection estadoInicial={pinEstado} compacto onActualizado={e => { setPinEstado(e); setPin(''); }} /> : correccionPin && <>
@@ -301,15 +313,16 @@ function PresupuestoManualTesoreria({ actor, asignacionHabilitada }: { actor: Ac
         <label>PIN para corregir la asignación<input type="password" inputMode="numeric" autoComplete="off" disabled={ocupado} value={pin} onChange={e => setPin(soloDigitosPin(e.target.value))} /></label>
         <button type="button" disabled={ocupado || journalError || !asignacionPermitida || !esPinValido(pin)} onClick={() => void corregirAsignacion()}>Confirmar la misma asignación con otro PIN</button></>}
     </div>}
-    <form noValidate onSubmit={e => { e.preventDefault(); void guardar('PLANIFICAR'); }}>
+    <form noValidate onSubmit={e => { e.preventDefault(); }}>
       <fieldset className="tesoreria-linea" disabled={ocupado || !presupuesto || !!pendiente || journalError}><legend>Declaración manual</legend>
         <div className="tesoreria-declaracion-fields"><label>Tope solicitado (COP)<input value={tope} inputMode="decimal" maxLength={16} autoComplete="off" onChange={e => setTope(e.target.value)} /></label>
           <label>Fondos efectivamente asignados (COP)<input value={fondos} inputMode="decimal" maxLength={16} autoComplete="off" onChange={e => setFondos(e.target.value)} /></label>
           <label>Origen declarado<select value={origen} onChange={e => setOrigen(e.target.value as OrigenTesoreria)}>{ORIGENES_TESORERIA.map(o => <option value={o} key={o}>{origenTexto[o]}</option>)}</select></label>
           <label className="tesoreria-nota">Nota y soporte de la declaración<input value={observacion} maxLength={1000} autoComplete="off" onChange={e => setObservacion(e.target.value)} /></label></div>
-        <div className="tesoreria-actions"><button type="submit" className="tesoreria-primary">Guardar tope planificado</button>
-          <button type="button" disabled={!asignacionPermitida || !esPinValido(pin)} onClick={() => void guardar('ASIGNAR')}>Asignar fondos declarados</button></div>
         {asignacionPermitida && <label>PIN para asignar fondos<input type="password" inputMode="numeric" autoComplete="off" value={pin} onChange={e => setPin(soloDigitosPin(e.target.value))} /></label>}
+        {asignacionPermitida && <p>Introduce el PIN y pulsa Asignar fondos declarados para confirmar.</p>}
+        <div className="tesoreria-actions"><button type="button" className="tesoreria-secondary" onClick={() => void guardar('PLANIFICAR')}>Guardar tope planificado</button>
+          <button type="button" className="tesoreria-primary" disabled={!asignacionPermitida || !esPinValido(pin)} onClick={() => void guardar('ASIGNAR')}>Asignar fondos declarados</button></div>
       </fieldset>
       <p className="tesoreria-muted">Guardar el tope no asigna fondos. El origen es una declaración administrativa, no una entrada bancaria verificada. La asignación requiere cobertura y autorización del servidor.</p>
     </form>

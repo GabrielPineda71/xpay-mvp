@@ -1,6 +1,6 @@
 // Synthetic identities and amounts only. All API calls are replaced locally.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApiError, HttpUncertainError, get, post } from '../api/client.ts';
 import type { AuthUser } from '../auth/AuthContext.tsx';
@@ -105,10 +105,16 @@ describe('Tesorería manual', () => {
     await u.type(screen.getByLabelText('Nota y soporte de la declaración'), 'Referencia de soporte sintética');
     await u.click(screen.getByRole('button', { name: 'Guardar tope planificado' }));
     await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    expect(screen.getByText('Tope planificado guardado.')).toBeInTheDocument();
+    expect(screen.getByText('Guardar el tope planificado no asigna fondos.')).toBeInTheDocument();
+    expect(screen.getByText(/Tope actual:/)).toHaveTextContent('Fondos asignados actuales: $ 0 COP');
     const [ruta, body, headers] = postRuta('/presupuesto/planificar')[0];
     expect(ruta).toBe(base + '/presupuesto/planificar'); expect(body).toEqual({ idOperacion: expect.any(String), versionEsperada: 0, topeSolicitado: 4000, origen: 'PRESTAMO_SOCIOS', observacion: 'Referencia de soporte sintética' });
     expect(headers).toEqual({ Authorization: 'Bearer ' + actor.token, 'Idempotency-Key': (body as { idOperacion: string }).idOperacion });
     expect(screen.getByLabelText('Fondos efectivamente asignados (COP)')).toHaveValue('0'); expect(journals()).toHaveLength(0);
+    await u.click(screen.getByRole('button', { name: 'Actualizar presupuesto' }));
+    await waitFor(() => expect(vi.mocked(get).mock.calls.filter(([ruta]) => ruta === base + '/presupuesto')).toHaveLength(2));
+    expect(screen.queryByText('Tope planificado guardado.')).not.toBeInTheDocument();
   });
   it('recupera una respuesta perdida de planificación por GET del UUID, incluso tras recargar', async () => {
     const original = vi.mocked(post).getMockImplementation()!;
@@ -119,6 +125,7 @@ describe('Tesorería manual', () => {
     await screen.findByText(/Estamos confirmando tu declaración/); const p = leerPendientePresupuestoTesoreria(actor)!;
     expect(localStorage.getItem(journals()[0])).not.toMatch(/Nota sintética|synthetic-treasury-session|pin/);
     v.unmount(); render(<AdminTesoreriaPage />); await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    expect(screen.getByText('Tope planificado recuperado y confirmado.')).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith(base + '/presupuesto/operaciones/' + p.idOperacion); expect(postRuta('/presupuesto/planificar')).toHaveLength(1); expect(journals()).toHaveLength(0);
   });
   it('guarda un UUID durable antes de crear el gasto y presenta líneas inmutables con el pago cerrado', async () => {
@@ -264,6 +271,7 @@ describe('Tesorería manual', () => {
     expect(assignments).toBe(1); expect(retry).toBeDisabled();
     await u.type(screen.getByLabelText('PIN para corregir la asignación'), '851204'); await u.click(retry);
     await screen.findByText('Modo: Declaración del administrador · Versión 1');
+    expect(screen.getByText('Fondos asignados confirmados tras corregir el PIN.')).toBeInTheDocument();
     const calls = postRuta('/presupuesto/asignar'); expect(calls).toHaveLength(2);
     const [first, second] = calls.map(call => call[1] as Record<string, unknown>);
     expect({ ...first, pin: undefined }).toEqual({ ...second, pin: undefined }); expect(first.idOperacion).toBe(second.idOperacion);
@@ -319,6 +327,81 @@ describe('Tesorería manual', () => {
     await screen.findByText('Modo: Declaración del administrador · Versión 1');
     expect(get).toHaveBeenCalledWith(base + '/presupuesto/operaciones/' + pendiente.idOperacion);
     expect(postRuta('/presupuesto/asignar')).toHaveLength(1); expect(journals()).toHaveLength(0);
+    expect(screen.getByText('Asignación recuperada y confirmada.')).toBeInTheDocument();
+  });
+  it('Enter en PIN, nota e importes no guarda y conserva el borrador completo', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    render(<AdminTesoreriaPage />); const u = await prepararAsignacion();
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '582041');
+    for (const etiqueta of ['PIN para asignar fondos', 'Nota y soporte de la declaración', 'Tope solicitado (COP)', 'Fondos efectivamente asignados (COP)'])
+      await u.type(screen.getByLabelText(etiqueta), '{Enter}');
+    expect(post).not.toHaveBeenCalled(); expect(journals()).toHaveLength(0);
+    expect(screen.getByLabelText('PIN para asignar fondos')).toHaveValue('582041');
+    expect(screen.getByLabelText('Nota y soporte de la declaración')).toHaveValue('Soporte de asignación sintético');
+    expect(screen.getByLabelText('Tope solicitado (COP)')).toHaveValue('4000');
+    expect(screen.getByLabelText('Fondos efectivamente asignados (COP)')).toHaveValue('3000');
+    expect(screen.getByRole('button', { name: 'Guardar tope planificado' })).toHaveAttribute('type', 'button');
+    expect(screen.getByRole('button', { name: 'Asignar fondos declarados' })).toHaveAttribute('type', 'button');
+  });
+  it('sólo el clic explícito asigna cinco millones y conserva un acuse visible con los importes confirmados', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    render(<AdminTesoreriaPage />); const u = await prepararAsignacion();
+    for (const etiqueta of ['Tope solicitado (COP)', 'Fondos efectivamente asignados (COP)']) {
+      await u.clear(screen.getByLabelText(etiqueta)); await u.type(screen.getByLabelText(etiqueta), '5000000');
+    }
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '582041');
+    expect(post).not.toHaveBeenCalled();
+    await u.click(screen.getByRole('button', { name: 'Asignar fondos declarados' }));
+    await screen.findByText('Fondos asignados confirmados.');
+    expect(postRuta('/presupuesto/asignar')).toHaveLength(1); expect(postRuta('/presupuesto/planificar')).toHaveLength(0);
+    expect(postRuta('/presupuesto/asignar')[0][1]).toMatchObject({ topeSolicitado: 5000000, fondosAsignados: 5000000 });
+    expect(screen.getByText(/Tope actual:/)).toHaveTextContent('Fondos asignados actuales: $ 5.000.000 COP');
+    expect(screen.getByText(/Tope actual:/)).toHaveTextContent('Disponible actual: $ 5.000.000 COP');
+    expect(screen.getByLabelText('PIN para asignar fondos')).toHaveValue('');
+    await u.click(screen.getByRole('button', { name: 'Actualizar presupuesto' }));
+    await waitFor(() => expect(vi.mocked(get).mock.calls.filter(([ruta]) => ruta === base + '/presupuesto')).toHaveLength(2));
+    expect(screen.queryByText('Fondos asignados confirmados.')).not.toBeInTheDocument();
+  });
+  it('un aviso externo durante la creación del journal no consulta ni limpia el PIN del envío en curso', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    const original = vi.mocked(post).getMockImplementation()!, originalSet = Storage.prototype.setItem;
+    let terminar!: () => Promise<void>, aviso = false;
+    vi.mocked(post).mockImplementation(async (...args) => args[0] === base + '/presupuesto/asignar'
+      ? new Promise<never>(resolve => { terminar = async () => { resolve(await original(...args) as never); }; })
+      : original(...args));
+    render(<AdminTesoreriaPage />); const u = await prepararAsignacion();
+    await u.type(screen.getByLabelText('PIN para asignar fondos'), '582041');
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+      originalSet.call(this, key, value);
+      if (!aviso && key.startsWith('xpay_tesoreria_presupuesto:')) {
+        aviso = true; window.dispatchEvent(new Event('xpay:tesoreria-presupuesto'));
+      }
+    });
+    try {
+      await u.click(screen.getByRole('button', { name: 'Asignar fondos declarados' }));
+      expect(aviso).toBe(true); expect(postRuta('/presupuesto/asignar')).toHaveLength(1);
+      expect(screen.getByLabelText('PIN para asignar fondos')).toHaveValue('582041');
+      expect(vi.mocked(get).mock.calls.some(([ruta]) => ruta.startsWith(base + '/presupuesto/operaciones/'))).toBe(false);
+      await act(async () => { await terminar(); });
+      await screen.findByText('Fondos asignados confirmados.'); expect(journals()).toHaveLength(0);
+    } finally { storage.mockRestore(); }
+  });
+  it('descarta el acuse anterior si una nueva asignación rechaza el PIN y mantiene visible el error', async () => {
+    asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true, motivoBloqueo: null };
+    const original = vi.mocked(post).getMockImplementation()!;
+    vi.mocked(post).mockImplementation(async (...args) => {
+      if (args[0] === base + '/presupuesto/asignar') throw new ApiError('PIN de asignación incorrecto', 400, 'PIN_INCORRECTO');
+      return original(...args);
+    });
+    render(<AdminTesoreriaPage />); let u = await prepararAsignacion();
+    await u.click(screen.getByRole('button', { name: 'Guardar tope planificado' }));
+    await screen.findByText('Tope planificado guardado.');
+    u = await prepararAsignacion(); await u.type(screen.getByLabelText('PIN para asignar fondos'), '582041');
+    await u.click(screen.getByRole('button', { name: 'Asignar fondos declarados' }));
+    await screen.findByText('PIN de asignación incorrecto');
+    expect(screen.queryByText('Tope planificado guardado.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Fondos asignados confirmados.')).not.toBeInTheDocument();
+    expect(postRuta('/presupuesto/asignar')).toHaveLength(1); expect(leerPendientePresupuestoTesoreria(actor)?.tipo).toBe('ASIGNAR');
   });
   it('el rol contable no obtiene acceso de asignación aunque la configuración lo habilite', () => {
     asignacion = true; presupuesto = { ...presupuesto, asignacionHabilitada: true };
