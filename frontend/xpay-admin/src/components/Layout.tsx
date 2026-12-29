@@ -12,6 +12,7 @@ import { perfilSesionVisible } from '../auth/sessionDisplay.ts';
 import { SoloQa } from '../config/SoloQa.tsx';
 import { useTiendaDemoDisponible } from '../hooks/useTiendaDemoDisponible.ts';
 import { usePasarelaCompleta } from '../hooks/usePasarelaCompleta.ts';
+import { useTesoreriaDisponible } from '../hooks/useTesoreriaDisponible.ts';
 import './profile/PreparacionWalletSection.css';
 
 function getApiLabel(): string {
@@ -38,6 +39,7 @@ export function Layout() {
   const { scope: comercioScope } = useComercioScope(view === 'comercio');
   const pasarelaCompleta = usePasarelaCompleta(view === 'comercio');
   const tiendaDemoDisponible = useTiendaDemoDisponible(view === 'comercio' && comercioScope?.rolComercio === 'ADMIN_COMERCIO');
+  const tesoreria = useTesoreriaDisponible(view === 'admin');
 
   function handleLogout() {
     logout();
@@ -165,6 +167,7 @@ export function Layout() {
               <Link to="/admin/breb-llaves">Llaves Bre-B</Link>
               <Link to="/admin/breb-retiros">Retiros Bre-B</Link>
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/recargas-por-conciliar">Recargas por conciliar</Link>}
+              {tesoreria.disponible && <Link to="/admin/tesoreria">Tesorería</Link>}
               <Link to="/admin/libranza-convenios">Convenios Libranza</Link>
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/nomina-vinculaciones">Coincidencias de nómina</Link>}
               {user?.roles.some(rol => rol === 'ADMIN_XPAY' || rol === 'SUPERUSUARIO') && <Link to="/admin/nomina-autorizaciones">Autorizaciones de anticipo</Link>}
