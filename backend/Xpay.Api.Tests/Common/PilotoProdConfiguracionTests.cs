@@ -54,7 +54,7 @@ public sealed class PilotoProdConfiguracionTests
     [InlineData("true", "-1", null)]
     [InlineData("true", "x", null)]
     public void Alta_piloto_solo_habilitada_con_true_exacto_y_maximo_positivo(string? habilitada, string? maximo, int? esperado) =>
-        Assert.Equal(esperado, AltaUsuarioPilotoService.LeerMaximoHabilitado(habilitada, maximo));
+        Assert.Equal(esperado, CapacidadUsuariosPiloto.Desde(habilitada, maximo, null)?.Limite);
 
     private static readonly DateTime Ahora = new(2026, 10, 29, 15, 0, 0, DateTimeKind.Utc);
 

@@ -70,6 +70,9 @@ public sealed class BloqueoFinancieroArquitecturaTests
         // sólo calcula. Su aplicación monetaria exige el interruptor en el
         // servicio de pagos bancarios, dentro de su transacción contable.
         "ComercioTarifasController.Guardar", "ComercioTarifasController.Simular",
+        // Vista previa de gastos: sólo calcula importes explícitos; no persiste,
+        // reserva saldos, crea obligaciones ni envía pagos al banco.
+        "TesoreriaController.Calcular",
         "CarteraOrdinariaController.CrearParametro", "CarteraOrdinariaController.UpsertParametro",
         "CarteraOrdinariaController.UpsertPolitica",
         "CarteraOrdinariaController.CreateGastoCobranza", "CarteraOrdinariaController.UpdateGastoCobranza",

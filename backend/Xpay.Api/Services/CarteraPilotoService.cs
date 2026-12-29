@@ -11,7 +11,7 @@ public sealed record CarteraPilotoDisponibilidad(
     bool Disponible, bool Habilitado, bool RequierePrimerApellido, string Estado, string Mensaje);
 
 // Habilitar el producto no crea cupo ni reemplaza la aceptación de riesgo V1.
-// Las tres vías comparten capacidad histórica y el mismo AppLock global.
+// Las tres vías comparten la política de capacidad y el mismo AppLock global.
 public sealed class CarteraPilotoService(
     XpayDbContext db, IConfiguration config, ConsentimientoBiometricoService consentimiento,
     PerfilService perfil, TimeProvider reloj)
@@ -73,9 +73,10 @@ public sealed class CarteraPilotoService(
     private async Task<Carga> CargarAsync(long idUsuario, CancellationToken ct)
     {
         var habilitado = await EsHabilitadoAsync(idUsuario, ct);
-        var maximo = Maximo(config[MiDecisorProduccionConfig.EnvProductionEnabled],
-            config[AltaUsuarioPilotoService.ClaveHabilitada], config[AltaUsuarioPilotoService.ClaveMaxUsuarios]);
-        if (maximo is null) return new(NoDisponible(habilitado));
+        var capacidad = Capacidad(config[MiDecisorProduccionConfig.EnvProductionEnabled],
+            config[AltaUsuarioPilotoService.ClaveHabilitada], config[AltaUsuarioPilotoService.ClaveMaxUsuarios],
+            config[CapacidadUsuariosPiloto.ClaveSinLimite]);
+        if (capacidad is null) return new(NoDisponible(habilitado));
         var usuario = await db.Usuarios.AsNoTracking().SingleOrDefaultAsync(u => u.IdUsuario == idUsuario, ct);
         if (usuario is null) return new(NoDisponible(habilitado));
         var persona = await db.Personas.AsNoTracking().SingleOrDefaultAsync(p => p.IdPersona == usuario.IdPersona, ct);
@@ -105,19 +106,25 @@ public sealed class CarteraPilotoService(
         }
         var apellidoPresente = !string.IsNullOrWhiteSpace(persona.PrimerApellido);
         var apellidoCompatible = ApellidoCompatible(persona);
-        var ocupa = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM (" + PlazasSql +
-            ") plazas WHERE id_usuario={0}", idUsuario).SingleAsync(ct) == 1;
-        var plazas = await PreparacionWalletService.ContarPlazasAsync(db, ct);
+        // En apertura no se recorre el historial completo para imponer un tope.
+        // La habilitación durable y su identidad se siguen comprobando arriba.
+        var ocupa = false;
+        var plazas = 0;
+        if (!capacidad.SinLimite)
+        {
+            ocupa = await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM (" + PlazasSql +
+                ") plazas WHERE id_usuario={0}", idUsuario).SingleAsync(ct) == 1;
+            plazas = await PreparacionWalletService.ContarPlazasAsync(db, ct);
+        }
         var evidencia = new Evidencia(usuario.Estado == "ACTIVO" && persona.Estado == "ACTIVA" && cuentaUnica,
             usuario.EmailVerificado && !string.IsNullOrWhiteSpace(persona.Email), !usuario.RequiereCambioClave,
             personal && unidadActiva, identidad, biometria, wallets.Count == 1, publicaLista,
             apellidoPresente, apellidoCompatible, habilitado, ocupa, plazas);
-        return new(Evaluar(evidencia, maximo.Value), persona.IdPersona, wallets.Count == 1 ? wallets[0] : 0, publica ? "PUBLICA" : "LEGACY");
+        return new(Evaluar(evidencia, capacidad), persona.IdPersona, wallets.Count == 1 ? wallets[0] : 0, publica ? "PUBLICA" : "LEGACY");
     }
 
-    internal static int? Maximo(string? consultas, string? alta, string? maximo) =>
-        consultas == "true" && AltaUsuarioPilotoService.LeerMaximoHabilitado(alta, maximo) is { } limite
-            ? Math.Min(limite, 50) : null;
+    internal static CapacidadUsuariosPiloto? Capacidad(string? consultas, string? alta, string? maximo, string? sinLimite = null) =>
+        consultas == "true" ? CapacidadUsuariosPiloto.Desde(alta, maximo, sinLimite) : null;
 
     internal static bool ApellidoCompatible(Persona persona)
     {
@@ -135,9 +142,9 @@ public sealed class CarteraPilotoService(
         bool IdentidadVeriff, bool Biometria, bool WalletActiva, bool PreparacionPublica,
         bool PrimerApellidoPresente, bool PrimerApellidoCompatible, bool Habilitado, bool OcupaPlaza, int Plazas);
 
-    internal static CarteraPilotoDisponibilidad Evaluar(Evidencia e, int maximo)
+    internal static CarteraPilotoDisponibilidad Evaluar(Evidencia e, CapacidadUsuariosPiloto? capacidad)
     {
-        if (maximo is < 1 or > 50 || !e.CuentaActiva || !e.CorreoVerificado || !e.ClaveVigente || !e.RolPersonal)
+        if (capacidad is null || !e.CuentaActiva || !e.CorreoVerificado || !e.ClaveVigente || !e.RolPersonal)
             return NoDisponible(e.Habilitado, "Completa y verifica tu cuenta personal para continuar.");
         if (!e.IdentidadVeriff)
             return new(false, e.Habilitado, false, "IDENTIDAD_REQUERIDA", "Completa la verificación de identidad en tu perfil.");
@@ -149,7 +156,7 @@ public sealed class CarteraPilotoService(
             return new(false, e.Habilitado, true, "REQUIERE_PRIMER_APELLIDO", "Completa tu primer apellido en tu perfil.");
         if (!e.PrimerApellidoCompatible)
             return new(false, e.Habilitado, false, "IDENTIDAD_REQUERIDA", "Tu identidad requiere revisión de XPAY.");
-        if (!e.OcupaPlaza && e.Plazas >= maximo)
+        if (!capacidad.Admite(e.Plazas, e.OcupaPlaza))
             return new(false, e.Habilitado, false, "PILOTO_LLENO", "Por ahora no podemos habilitar nuevas solicitudes. Contacta a XPAY.");
         return new(true, e.Habilitado, false, e.Habilitado ? "HABILITADO" : "DISPONIBLE", "Puedes solicitar la evaluación de tu cupo.");
     }

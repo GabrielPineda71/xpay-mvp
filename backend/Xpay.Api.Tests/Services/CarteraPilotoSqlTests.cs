@@ -51,12 +51,15 @@ public sealed class CarteraPilotoSqlTests
         finally { await BorrarMembershipAsync(db,titular.Usuario); }
     }
 
-    [Fact]
-    public async Task DosAltasDeMismoPublicoSonIdempotentesInclusoConCapacidadCompleta()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DosAltasDeMismoPublicoSonIdempotentesInclusoConCapacidadCompleta(bool sinLimite)
     {
         if (!Conexion(out var cs)) return;
         await using var datos=new PreparacionWalletSqlTests.Semillero(cs);
         var config=PreparacionWalletSqlTests.Configuracion(); config["MIDECISOR_PRODUCTION_ENABLED"]="true";
+        config[CapacidadUsuariosPiloto.ClaveSinLimite]=sinLimite ? "true" : "false";
         var cuenta=await ActivadaAsync(cs,datos,config);
         await using var verificar=Contexto(cs);
         var antes=await PreparacionWalletService.ContarPlazasAsync(verificar);
@@ -79,12 +82,15 @@ public sealed class CarteraPilotoSqlTests
         finally { await BorrarMembershipAsync(verificar,cuenta.Usuario); }
     }
 
-    [Fact]
-    public async Task DosLegacyCompitenPorUltimaPlazaSoloUnoSeHabilita()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DosLegacyConcurrentesRespetanCapacidadLimitadaOApertura(bool sinLimite)
     {
         if (!Conexion(out var cs)) return;
         await using var datos=new PreparacionWalletSqlTests.Semillero(cs);
         var config=PreparacionWalletSqlTests.Configuracion(); config["MIDECISOR_PRODUCTION_ENABLED"]="true";
+        config[CapacidadUsuariosPiloto.ClaveSinLimite]=sinLimite ? "true" : "false";
         var uno=await ActivadaAsync(cs,datos,config); var dos=await ActivadaAsync(cs,datos,config);
         await using var verificar=Contexto(cs);
         // Convertir exclusivamente estas dos fixtures en perfiles legacy: la
@@ -103,11 +109,49 @@ public sealed class CarteraPilotoSqlTests
                 return await Servicio(db,config).AsegurarHabilitacionAsync(id);
             }
             var resultados=await Task.WhenAll(Alta(uno.Usuario),Alta(dos.Usuario));
-            Assert.Single(resultados,r=>r.Disponible&&r.Habilitado);
-            Assert.Single(resultados,r=>!r.Disponible&&r.Estado=="PILOTO_LLENO");
-            Assert.Equal(antes+1,await PreparacionWalletService.ContarPlazasAsync(verificar));
+            if (sinLimite) Assert.All(resultados,r=>Assert.True(r.Disponible&&r.Habilitado));
+            else
+            {
+                Assert.Single(resultados,r=>r.Disponible&&r.Habilitado);
+                Assert.Single(resultados,r=>!r.Disponible&&r.Estado=="PILOTO_LLENO");
+            }
+            Assert.Equal(antes+(sinLimite ? 2 : 1),await PreparacionWalletService.ContarPlazasAsync(verificar));
         }
         finally { await BorrarMembershipAsync(verificar,uno.Usuario); await BorrarMembershipAsync(verificar,dos.Usuario); }
+    }
+
+    [Theory]
+    [InlineData(51)]
+    [InlineData(200)]
+    public async Task AperturaHabilitaTitular51Y200_SinCrearSolicitudCupoNiConsentimientoV1(int numeroTitular)
+    {
+        if (!Conexion(out var cs)) return;
+        await using var datos = new PreparacionWalletSqlTests.Semillero(cs);
+        var config = PreparacionWalletSqlTests.Configuracion();
+        config["MIDECISOR_PRODUCTION_ENABLED"] = "true";
+        var cuenta = await ActivadaAsync(cs, datos, config);
+        await using var db = Contexto(cs);
+        // Fixture legacy sin plaza: sólo se retiran sus marcas de autorregistro.
+        await db.Auditorias.Where(a => a.IdUsuario == cuenta.Usuario &&
+            (a.Accion == RegistroPublicoService.AccionAceptarTerminos || a.Accion == RegistroPublicoService.AccionAutorizarDatos ||
+             a.Accion == PreparacionWalletService.AccionActivar)).ExecuteDeleteAsync();
+        await datos.OcuparHastaAsync(numeroTitular - 1, cuenta.Usuario);
+        var servicio = Servicio(db, config);
+        Assert.Equal("PILOTO_LLENO", (await servicio.ObtenerDisponibilidadAsync(cuenta.Usuario)).Estado);
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = "true";
+        try
+        {
+            var resultado = await servicio.AsegurarHabilitacionAsync(cuenta.Usuario);
+            Assert.True(resultado.Disponible && resultado.Habilitado);
+            Assert.True((await servicio.AsegurarHabilitacionAsync(cuenta.Usuario)).Habilitado);
+            Assert.Equal(numeroTitular, await PreparacionWalletService.ContarPlazasAsync(db));
+            Assert.Equal(1, await db.Database.SqlQueryRaw<int>(
+                "SELECT COUNT(*) AS Value FROM dbo.cartera_piloto_habilitaciones WHERE id_usuario={0}", cuenta.Usuario).SingleAsync());
+            Assert.False(await db.CarteraSolicitudesCupo.AnyAsync(s => s.IdUsuario == cuenta.Usuario));
+            Assert.False(await db.CarteraCuposOrdinarios.AnyAsync(c => c.IdUsuario == cuenta.Usuario));
+            Assert.False(await db.CarteraAutorizacionesConsultaRiesgo.AnyAsync(a => a.IdUsuario == cuenta.Usuario));
+        }
+        finally { await BorrarMembershipAsync(db, cuenta.Usuario); }
     }
 
     [Fact]

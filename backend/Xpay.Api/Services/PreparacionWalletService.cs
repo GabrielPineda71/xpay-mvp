@@ -117,10 +117,9 @@ public sealed class PreparacionWalletService(
                         "SELECT COUNT(*) AS Value FROM dbo.pin_transaccional WITH (UPDLOCK, HOLDLOCK) WHERE id_usuario={0} AND estado='ACTIVO' AND bloqueado=0 AND longitud_pin=6 AND LEN(pin_hash)>0", idUsuario).SingleAsync(ct);
                     if (pinListo != 1) throw new InvalidOperationException("Configura un PIN de 6 dígitos antes de activar la Wallet.");
                     if (await MotivoIdentidadAsync(persona, ct) is not null) throw new InvalidOperationException(MensajeRevision);
-                    var maximo = AltaUsuarioPilotoService.LeerMaximoHabilitado(
-                        config[AltaUsuarioPilotoService.ClaveHabilitada], config[AltaUsuarioPilotoService.ClaveMaxUsuarios]);
-                    if (maximo is null) throw new InvalidOperationException("La activación de Wallet no está disponible en este momento. Contacta a XPAY.");
-                    if (await ContarPlazasAsync(db, ct) >= Math.Min(maximo.Value, 50))
+                    var capacidad = CapacidadUsuariosPiloto.Desde(config);
+                    if (capacidad is null) throw new InvalidOperationException("La activación de Wallet no está disponible en este momento. Contacta a XPAY.");
+                    if (!capacidad.SinLimite && !capacidad.Admite(await ContarPlazasAsync(db, ct)))
                         throw new InvalidOperationException("La activación de Wallet no está disponible en este momento. Contacta a XPAY.");
                     var ahora = reloj.GetUtcNow().UtcDateTime;
                     await AceptacionesRegistroWallet.GuardarPendientesAsync(db, idUsuario, persona.IdPersona,

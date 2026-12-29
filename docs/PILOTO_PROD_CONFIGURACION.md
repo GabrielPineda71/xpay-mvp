@@ -20,7 +20,8 @@ es el tiempo de reacción del interruptor.
 |---|---|
 | `database/prod/operacion/crear_primer_admin.sql` | Primer SUPERUSUARIO + ADMIN_XPAY. Un solo uso. Hash desde `database/prod/tools/hash_clave`. Cambio de clave obligatorio en el primer ingreso. |
 | `XPAY_PILOTO_ALTA_HABILITADA` | Solo `true` exacto habilita `POST api/admin/usuarios/piloto`; en otro caso responde 404. Recomendado: activarla solo durante el alta y retirarla después. |
-| `XPAY_PILOTO_MAX_USUARIOS` | Entero > 0. Máximo de altas por esta vía en toda la vida de la base (cuenta `auditoria.ADMIN_ALTA_USUARIO_PILOTO`). |
+| `XPAY_PILOTO_MAX_USUARIOS` | En modalidad limitada: entero > 0, con tope efectivo de 50. Cuenta la unión histórica de alta administrativa, activación pública y habilitación de cartera, sin duplicar titulares. |
+| `XPAY_USUARIOS_SIN_LIMITE` | Sólo `true` exacto elimina el tope de participantes de las tres vías; cerrado por defecto. No sustituye el interruptor de alta ni los requisitos de cada titular. |
 
 El usuario del piloto nace `ACTIVO` sin clave utilizable, con `email_verificado = 0`,
 sin documento y con KYC `NO_INICIADO`. La clave se emite con
@@ -34,6 +35,9 @@ El18Nov2026 el propietario autorizó ampliar a **50** el valor de
 auditadas desde el inicio; no agrega50 usuarios ni convierte autorregistros
 en participantes financieros. La apertura del registro público crea cuentas
 limitadas según `REGISTRO_PUBLICO_PROD_CONFIGURACION.md`.
+
+La capacidad de 50 se mantiene por defecto. La apertura expresa, sus controles
+y su reversión se describen en [Apertura de usuarios](APERTURA_USUARIOS_SIN_LIMITE.md).
 
 ## Corrección 3 — interruptor y límites
 
