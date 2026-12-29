@@ -30,7 +30,10 @@ La transacción Serializable y los bloqueos compartidos con KYC/alta administrat
 mantienen esos controles frente a cambios concurrentes. La misma Persona/Usuario
 recibe una Wallet PERSONA con saldo0 y una prueba durable idempotente. No genera
 movimientos, ledger, créditos ni vinculaciones laborales. La capacidad interna
-conjunta se conserva en50, sin liberar plazas automáticamente al bloquear cuentas.
+conjunta se conserva en50 por defecto, sin liberar plazas automáticamente al
+bloquear cuentas. Sólo `XPAY_USUARIOS_SIN_LIMITE=true` elimina ese tope,
+manteniendo los demás controles e interruptores; ver
+[Apertura de usuarios](APERTURA_USUARIOS_SIN_LIMITE.md).
 
 La sesión nueva revoca los JWT anteriores y debe corresponder al mismo titular.
 Si la respuesta se pierde, reingresar; nunca repetir automáticamente una activación.

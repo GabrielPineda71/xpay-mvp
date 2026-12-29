@@ -131,16 +131,27 @@ public sealed class ConsentimientoBiometricoLegacySqlTests
         await SinCreditoAsync(db, cuenta.Usuario);
     }
 
-    [Fact]
-    public async Task Aceptar_C_no_evade_limite_de_cincuenta_ni_crea_V1_o_solicitud()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Aceptar_C_NoCreaV1SolicitudNiHabilitacion_YRespetaPoliticaCapacidad(bool sinLimite)
     {
         if (!ConexionLocal(out var cs)) return;
         await using var datos = new Datos(cs); var cuenta = await datos.LegacyListaAsync(); var config = Configuracion();
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = sinLimite ? "true" : "false";
         await datos.Cuentas.OcuparHastaAsync(50, cuenta.Usuario);
         await using var db = Contexto(cs);
         await Consentimiento(db, config).AutorizarAsync(cuenta.Usuario, new(true, "1.3"), null);
         var servicio = Piloto(db, config);
         var disponible = await servicio.ObtenerDisponibilidadAsync(cuenta.Usuario);
+        if (sinLimite)
+        {
+            Assert.True(disponible.Disponible);
+            Assert.False(disponible.Habilitado);
+            Assert.Equal(50, await PreparacionWalletService.ContarPlazasAsync(db));
+            await SinCreditoAsync(db, cuenta.Usuario);
+            return;
+        }
         Assert.Equal("PILOTO_LLENO", disponible.Estado); Assert.False(disponible.Disponible);
         var intento = await servicio.AsegurarHabilitacionAsync(cuenta.Usuario);
         Assert.Equal("PILOTO_LLENO", intento.Estado); Assert.False(intento.Habilitado);

@@ -29,9 +29,11 @@ Requisitos acumulativos:
   mismo origen de la app. Para cada prefijo `XPAY_REGISTRO_PUBLICO_TERMINOS`
   y `XPAY_REGISTRO_PUBLICO_POLITICA_DATOS`: `_VERSION`, `_FECHA` en formato
   `yyyy-MM-dd`, `_URL` HTTPS sin parámetros, `_SHA256` del PDF exacto.
-- `XPAY_PILOTO_MAX_USUARIOS=50`: techo histórico de altas administrativas
-  auditadas, con autorización individual del superusuario. No son50 altas
-  nuevas ni cambia el acceso limitado de las cuentas de autorregistro.
+- La capacidad de las posteriores activaciones/habilitaciones conserva el
+  máximo histórico de 50 por defecto. `XPAY_USUARIOS_SIN_LIMITE=true` elimina
+  exclusivamente ese tope según [Apertura de usuarios](APERTURA_USUARIOS_SIN_LIMITE.md).
+  La creación de cuentas públicas no consulta el máximo ni concede acceso
+  financiero por sí sola.
 
 Sin estos requisitos, las cuatro rutas de registro/configuración,
 verificación y reenvío responden 404 en producción. El servicio también

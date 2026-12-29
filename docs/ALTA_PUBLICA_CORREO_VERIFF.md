@@ -46,8 +46,10 @@ del webhook de decisiones de Veriff. Conservar el webhook existente
 credenciales entre ambientes.
 
 Conservar `XPAY_REGISTRO_PUBLICO_HABILITADO=true`, modalidad `CUENTA_LIMITADA`,
-las referencias de correo ACS, los documentos y el límite existente de 50 plazas
-del piloto. El nuevo flag no depende de `XPAY_ALTA_PUBLICA_NOMINA_HABILITADA` y no
+las referencias de correo ACS y los documentos. La capacidad del piloto sigue
+en 50 por defecto; la apertura expresa posterior se documenta en
+[Apertura de usuarios](APERTURA_USUARIOS_SIN_LIMITE.md).
+El flag de KYC no depende de `XPAY_ALTA_PUBLICA_NOMINA_HABILITADA` y no
 abre la aprobación de empleados. No se necesita una migración nueva: la evidencia
 de autorización utiliza `auditoria` y el estado de identidad usa el esquema vigente.
 

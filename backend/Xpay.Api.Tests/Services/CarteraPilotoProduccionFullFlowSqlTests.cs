@@ -38,12 +38,14 @@ public sealed class CarteraPilotoProduccionFullFlowSqlTests
     private const string Clave = "FullFlow#2026Prueba";
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RegistroPublicoHastaCartera_ConsentimientoExplicitoYReplaySinNuevaConsulta(bool aceptaV1)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RegistroPublicoHastaCartera_ConsentimientoExplicitoYReplaySinNuevaConsulta(bool aceptaV1, bool sinLimite)
     {
         if (!Conexion(out var cs)) return;
-        await using var f = new Flujo(cs);
+        await using var f = new Flujo(cs, sinLimite);
         await f.IniciarAsync();
         await f.RegistrarYPrepararWalletAsync();
         using var client = f.Cliente();
@@ -116,11 +118,11 @@ public sealed class CarteraPilotoProduccionFullFlowSqlTests
         Assert.Equal(0,f.Proveedor.DestinosNoPermitidos);
     }
 
-    private sealed class Flujo(string cs) : IAsyncDisposable
+    private sealed class Flujo(string cs, bool sinLimite) : IAsyncDisposable
     {
         private readonly string nombre="flowprod_"+Guid.NewGuid().ToString("N")[..12];
         internal readonly Proveedor Proveedor=new();
-        private readonly IConfigurationRoot config=Configuracion();
+        private readonly IConfigurationRoot config=Configuracion(sinLimite);
         internal WebApplication? App;
         internal long Usuario, Persona, Wallet;
         private string? bearer;
@@ -270,9 +272,10 @@ public sealed class CarteraPilotoProduccionFullFlowSqlTests
         private static HttpResponseMessage Json(object value)=>new(HttpStatusCode.OK){Content=JsonContent.Create(value)};
     }
 
-    private static IConfigurationRoot Configuracion()
+    private static IConfigurationRoot Configuracion(bool sinLimite)
     {
         var c=PreparacionWalletSqlTests.Configuracion();
+        c[CapacidadUsuariosPiloto.ClaveSinLimite]=sinLimite ? "true" : "false";
         c[PlantillasEmailIdentidad.ClaveUrlFrontend]="https://app.xpaycol.com";
         c[PlantillasEmailIdentidad.ClaveRutaVerificacion]="/verificar-email";
         c[PlantillasEmailIdentidad.ClaveRutaRecuperacion]="/restablecer-clave";

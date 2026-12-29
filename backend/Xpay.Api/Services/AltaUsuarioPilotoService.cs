@@ -14,13 +14,10 @@ namespace Xpay.Api.Services;
 // controlador responde 404, como si el endpoint no existiera.
 public class AltaUsuarioPilotoNoDisponibleException() : Exception("Alta de usuario del piloto no disponible.");
 
-// Piloto PROD — corrección 2b. En PROD no existe ninguna vía de alta de
-// usuarios (registro público, registro-final y registro-inicial son
-// [SoloAmbienteNoProductivo]). Esta es la única, y está acotada para no
-// convertirse en un atajo permanente:
-//   · Solo con XPAY_PILOTO_ALTA_HABILITADA = "true" y un máximo
-//     XPAY_PILOTO_MAX_USUARIOS (> 0) de altas por esta vía, contadas en
-//     auditoria bajo un AppLock (dos altas simultáneas no superan el máximo).
+// Alta administrativa controlada, separada del autorregistro público:
+//   · Solo con XPAY_PILOTO_ALTA_HABILITADA = "true". La capacidad histórica
+//     sigue acotada a 50 salvo apertura expresa XPAY_USUARIOS_SIN_LIMITE=true.
+//     Se conserva la auditoría y el mismo AppLock en ambas modalidades.
 //   · Solo un SUPERUSUARIO (validado contra la BD, no contra el JWT).
 //   · Identidad: el usuario nace sin documento y con estado_kyc NO_INICIADO;
 //     KycAprobado sigue siendo obligatorio para cualquier operación de dinero.
@@ -46,7 +43,7 @@ public class AltaUsuarioPilotoService(XpayDbContext db, IConfiguration config, I
 
     public async Task<AltaUsuarioPilotoResponse> CrearAsync(AltaUsuarioPilotoRequest request, long idAdmin, CancellationToken ct = default)
     {
-        var maximo = LeerMaximoHabilitado(config[ClaveHabilitada], config[ClaveMaxUsuarios])
+        var capacidad = CapacidadUsuariosPiloto.Desde(config)
             ?? throw new AltaUsuarioPilotoNoDisponibleException();
 
         var datos = Validar(request, ambiente, DateTime.UtcNow);
@@ -60,8 +57,7 @@ public class AltaUsuarioPilotoService(XpayDbContext db, IConfiguration config, I
             if (await AppLockHelper.AdquirirAsync(db, ClaveLock, ct) < 0)
                 throw new InvalidOperationException("Hay otra alta en curso. Intenta de nuevo.");
 
-            var altas = await PreparacionWalletService.ContarPlazasAsync(db, ct);
-            if (altas >= Math.Min(maximo, 50))
+            if (!capacidad.SinLimite && !capacidad.Admite(await PreparacionWalletService.ContarPlazasAsync(db, ct)))
                 throw new InvalidOperationException(MensajeMaximoAlcanzado);
 
             if (await db.Usuarios.AnyAsync(u => u.NombreUsuario == datos.NombreUsuario, ct))
@@ -145,13 +141,6 @@ public class AltaUsuarioPilotoService(XpayDbContext db, IConfiguration config, I
             throw;
         }
     }
-
-    // null = deshabilitada o configuración inválida (fail-closed).
-    internal static int? LeerMaximoHabilitado(string? habilitada, string? maximo) =>
-        string.Equals(habilitada, "true", StringComparison.Ordinal)
-        && int.TryParse(maximo?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var m) && m > 0
-            ? m
-            : null;
 
     internal sealed record DatosAlta(
         string NombreUsuario, string Email, string Celular,

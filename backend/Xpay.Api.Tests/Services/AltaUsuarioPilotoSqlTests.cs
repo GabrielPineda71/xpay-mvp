@@ -137,6 +137,31 @@ public sealed class AltaUsuarioPilotoSqlTests
         finally { await LimpiarAsync(cs, c); }
     }
 
+    [Theory]
+    [InlineData(51)]
+    [InlineData(200)]
+    public async Task AperturaPermiteAltaAdministrativa51Y200_SinConcederIdentidadOCredito(int numeroTitular)
+    {
+        if (!TryConnString(out var cs)) return;
+        await using var datos = new PreparacionWalletSqlTests.Semillero(cs);
+        var admin = await datos.CuentaAsync(publica: false, rol: "SUPERUSUARIO");
+        await datos.OcuparHastaAsync(numeroTitular - 1, admin.Usuario);
+        var config = Config("true", "50", "true");
+        await using var db = NuevoContexto(cs);
+        var resultado = await new AltaUsuarioPilotoService(db, config, AmbienteXpayTests.Ambiente("Production"))
+            .CrearAsync(datos.NuevaSolicitudManual(), admin.Usuario);
+
+        Assert.Equal(numeroTitular, await PreparacionWalletService.ContarPlazasAsync(db));
+        var usuario = await db.Usuarios.SingleAsync(u => u.IdUsuario == resultado.IdUsuario);
+        Assert.False(usuario.EmailVerificado);
+        Assert.True(usuario.RequiereCambioClave);
+        Assert.Equal("NO_INICIADO", usuario.EstadoKycActual);
+        Assert.False((await db.Personas.SingleAsync(p => p.IdPersona == usuario.IdPersona)).IdentidadVerificada);
+        Assert.Equal(0m, (await db.WalletSaldos.SingleAsync(s => s.IdWallet == resultado.IdWallet)).SaldoDisponible);
+        Assert.False(await db.CarteraCuposOrdinarios.AnyAsync(c => c.IdUsuario == resultado.IdUsuario));
+        Assert.Single(await db.Auditorias.Where(a => a.IdEntidad == resultado.IdUsuario.ToString() && a.Accion == AltaUsuarioPilotoService.AccionAuditoria).ToListAsync());
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private sealed class Creados
@@ -157,11 +182,12 @@ public sealed class AltaUsuarioPilotoSqlTests
         };
     }
 
-    private static IConfiguration Config(string? habilitada, string? maximo) =>
+    private static IConfiguration Config(string? habilitada, string? maximo, string? sinLimite = null) =>
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             [AltaUsuarioPilotoService.ClaveHabilitada]  = habilitada,
             [AltaUsuarioPilotoService.ClaveMaxUsuarios] = maximo,
+            [CapacidadUsuariosPiloto.ClaveSinLimite] = sinLimite,
         }).Build();
 
     private static AltaUsuarioPilotoService Servicio(XpayDbContext db, int maximo) =>

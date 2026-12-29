@@ -351,12 +351,15 @@ public sealed class PreparacionWalletSqlTests
         Assert.Equal(0, await db.Usuarios.Where(u => u.IdUsuario == cuenta.Usuario).Select(u => u.VersionSeguridad).SingleAsync());
     }
 
-    [Fact]
-    public async Task DosActivacionesSimultaneasMismaCuenta_CreanUnaWalletUnaPlazaYUnaRevocacion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DosActivacionesSimultaneasMismaCuenta_CreanUnaWalletUnaPlazaYUnaRevocacion(bool sinLimite)
     {
         if (!Conexion(out var cs)) return;
         await using var datos = new Semillero(cs);
         var config = Configuracion();
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = sinLimite ? "true" : "false";
         var cuenta = await datos.ListaAsync(config);
         await datos.OcuparHastaAsync(49, cuenta.Usuario);
         var inicio = new AbrirJuntos(2);
@@ -368,6 +371,66 @@ public sealed class PreparacionWalletSqlTests
         Assert.Single(await db.Auditorias.Where(a => a.IdUsuario == cuenta.Usuario && a.Accion == PreparacionWalletService.AccionActivar && a.Observacion != Semillero.Capacidad).ToListAsync());
         Assert.Equal(1, await db.Usuarios.Where(u => u.IdUsuario == cuenta.Usuario).Select(u => u.VersionSeguridad).SingleAsync());
         Assert.All(resultados, r => Assert.Equal(1, Version(r.Sesion!.Token, config)));
+    }
+
+    [Theory]
+    [InlineData(51)]
+    [InlineData(200)]
+    public async Task AperturaActivaWalletDeTitular51Y200_ConEvidenciaIdempotenteYSinCredito(int numeroTitular)
+    {
+        if (!Conexion(out var cs)) return;
+        await using var datos = new Semillero(cs);
+        var config = Configuracion();
+        var cuenta = await datos.ListaAsync(config);
+        await datos.OcuparHastaAsync(numeroTitular - 1, cuenta.Usuario);
+        await using var db = Contexto(cs);
+        var servicio = Servicio(db, config);
+        var antes = await FotoSinDineroAsync(db, cuenta);
+
+        // El despliegue por sí solo conserva el cierre del piloto histórico.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => servicio.ActivarAsync(cuenta.Usuario, Aceptacion, null));
+        Assert.False(await db.Wallets.AnyAsync(w => w.IdPersona == cuenta.Persona));
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = "true";
+        var primera = await servicio.ActivarAsync(cuenta.Usuario, Aceptacion, null);
+        var replay = await servicio.ActivarAsync(cuenta.Usuario, Aceptacion, null);
+
+        Assert.Equal(numeroTitular, await PreparacionWalletService.ContarPlazasAsync(db));
+        var wallet = Assert.Single(await db.Wallets.Where(w => w.IdPersona == cuenta.Persona).ToListAsync());
+        Assert.Equal(0m, (await db.WalletSaldos.SingleAsync(s => s.IdWallet == wallet.IdWallet)).SaldoDisponible);
+        Assert.Single(await db.WalletPreparaciones.Where(p => p.IdUsuario == cuenta.Usuario).ToListAsync());
+        Assert.Single(await db.Auditorias.Where(a => a.IdUsuario == cuenta.Usuario && a.Accion == PreparacionWalletService.AccionActivar).ToListAsync());
+        Assert.False(await RegistroPublicoService.EsCuentaLimitadaAsync(db, cuenta.Usuario));
+        Assert.Equal(1, Version(primera.Token, config));
+        Assert.Equal(1, Version(replay.Token, config));
+        Assert.Equal(antes, await FotoSinDineroAsync(db, cuenta));
+    }
+
+    [Theory]
+    [InlineData("correo")]
+    [InlineData("consentimiento")]
+    [InlineData("identidad")]
+    [InlineData("pin")]
+    [InlineData("alta_apagada")]
+    public async Task AperturaNoOmiteRequisitosDeActivacion(string requisito)
+    {
+        if (!Conexion(out var cs)) return;
+        await using var datos = new Semillero(cs);
+        var config = Configuracion();
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = "true";
+        var cuenta = await datos.ListaAsync(config);
+        await datos.OcuparHastaAsync(50, cuenta.Usuario);
+        await using var db = Contexto(cs);
+        if (requisito == "correo") await db.Usuarios.Where(u => u.IdUsuario == cuenta.Usuario).ExecuteUpdateAsync(s => s.SetProperty(u => u.EmailVerificado, false));
+        if (requisito == "consentimiento") await db.Auditorias.Where(a => a.IdUsuario == cuenta.Usuario && a.Accion == ConsentimientoBiometricoService.AccionAutorizar).ExecuteDeleteAsync();
+        if (requisito == "identidad") await db.KycVerificaciones.Where(k => k.IdUsuario == cuenta.Usuario).ExecuteUpdateAsync(s => s.SetProperty(k => k.Decision, "declined"));
+        if (requisito == "pin") await db.PinesTransaccionales.Where(p => p.IdUsuario == cuenta.Usuario).ExecuteUpdateAsync(s => s.SetProperty(p => p.Bloqueado, true));
+        if (requisito == "alta_apagada") config[AltaUsuarioPilotoService.ClaveHabilitada] = "false";
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Servicio(db, config).ActivarAsync(cuenta.Usuario, Aceptacion, null));
+        Assert.Equal(50, await PreparacionWalletService.ContarPlazasAsync(db));
+        Assert.False(await db.Wallets.AnyAsync(w => w.IdPersona == cuenta.Persona));
+        Assert.False(await db.WalletPreparaciones.AnyAsync(p => p.IdUsuario == cuenta.Usuario));
+        Assert.True(await RegistroPublicoService.EsCuentaLimitadaAsync(db, cuenta.Usuario));
     }
 
     [Fact]
@@ -396,12 +459,15 @@ public sealed class PreparacionWalletSqlTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => Servicio(db, config).ActivarAsync(perdedor.Cuenta.Usuario, Aceptacion, null));
     }
 
-    [Fact]
-    public async Task AltaManualYPúblicaCompartenElMismoLimiteBajoConcurrencia()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AltaManualYPúblicaCompartenPoliticaBajoConcurrencia(bool sinLimite)
     {
         if (!Conexion(out var cs)) return;
         await using var datos = new Semillero(cs);
         var config = Configuracion();
+        config[CapacidadUsuariosPiloto.ClaveSinLimite] = sinLimite ? "true" : "false";
         var publica = await datos.ListaAsync(config);
         var admin = await datos.CuentaAsync(publica: false, rol: "SUPERUSUARIO");
         await datos.OcuparHastaAsync(49, admin.Usuario);
@@ -418,14 +484,19 @@ public sealed class PreparacionWalletSqlTests
             catch (InvalidOperationException ex) { return new(admin, null, ex.Message); }
         }
         var resultados = await Task.WhenAll(ActivarConcurrenteAsync(cs, config, publica, inicio), ManualAsync());
-        Assert.Single(resultados, r => r.Error is null);
-        var error = Assert.Single(resultados, r => r.Error is not null).Error;
-        Assert.True(error == AltaUsuarioPilotoService.MensajeMaximoAlcanzado || error?.Contains("activación de Wallet no está disponible", StringComparison.Ordinal) == true);
+        if (sinLimite) Assert.All(resultados, r => Assert.Null(r.Error));
+        else
+        {
+            Assert.Single(resultados, r => r.Error is null);
+            var error = Assert.Single(resultados, r => r.Error is not null).Error;
+            Assert.True(error == AltaUsuarioPilotoService.MensajeMaximoAlcanzado || error?.Contains("activación de Wallet no está disponible", StringComparison.Ordinal) == true);
+        }
         await using var consulta = Contexto(cs);
-        Assert.Equal(50, await PreparacionWalletService.ContarPlazasAsync(consulta));
+        Assert.Equal(sinLimite ? 51 : 50, await PreparacionWalletService.ContarPlazasAsync(consulta));
         var manualExiste = await consulta.Usuarios.AnyAsync(u => u.NombreUsuario == solicitud.NombreUsuario);
         var publicaTieneWallet = await consulta.Wallets.AnyAsync(w => w.IdPersona == publica.Persona);
-        Assert.NotEqual(manualExiste, publicaTieneWallet);
+        if (sinLimite) Assert.True(manualExiste && publicaTieneWallet);
+        else Assert.NotEqual(manualExiste, publicaTieneWallet);
     }
 
     [Fact]
