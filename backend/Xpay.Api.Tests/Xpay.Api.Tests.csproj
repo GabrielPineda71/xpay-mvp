@@ -19,6 +19,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../Xpay.Api/Xpay.Api.csproj" />
+    <Compile Include="../../tools/TesoreriaSchemaAudit/TesoreriaSchemaAudit.cs" Link="Common/TesoreriaSchemaAudit.cs" />
+    <EmbeddedResource Include="../../tools/TesoreriaSchemaAudit/TesoreriaSchemaAudit.cs" LogicalName="Xpay.Tools.TesoreriaSchemaAudit.cs" />
+    <EmbeddedResource Include="../../tools/TesoreriaSchemaAudit/SchemaProjection.sql" LogicalName="Xpay.Tools.TesoreriaSchemaAudit.SchemaProjection.sql" />
   </ItemGroup>
 
 </Project>
