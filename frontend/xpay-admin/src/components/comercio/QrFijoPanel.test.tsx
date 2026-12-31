@@ -13,6 +13,8 @@ describe('QR fijo bancario', () => {
     api.ingresos.mockResolvedValue([{ idPublico: '47869ea7-e6c1-4da8-9887-96644ea54017', idQrFijoPublico: '47869ea7-e6c1-4da8-9887-96644ea54016', estado: 'PAID', monto: 5000, moneda: 'COP', fecha: '2026-12-04T10:00:00Z' }]);
     render(<QrFijoPanel user={user} establecimientos={[{ idEstablecimiento: 7, nombre: 'Sede' }]} puedeCrearQrFijos={true} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('El historial de ingresos del QR anterior se conserva');
+    expect(screen.getByRole('option', { name: 'Mostrador — QR anterior, reemplazar imagen' })).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('selecciona el QR recién creado');
     expect(screen.queryByRole('img', { name: 'QR bancario fijo del comercio' })).not.toBeInTheDocument();
     expect(await screen.findByText('$ 5.000 COP')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Crear QR fijo' })).toBeInTheDocument();

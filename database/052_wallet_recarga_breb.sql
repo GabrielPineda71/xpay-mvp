@@ -90,6 +90,18 @@ IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.wallet
     AND name = 'valor' AND precision = 18 AND scale = 2 AND is_nullable = 0)
     THROW 59521, N'Migración 052 requiere valor DECIMAL(18,2) NOT NULL.', 1;
 
+-- La migración 075 sólo admite la columna y el filtro conocidos; no
+-- convierte un índice debilitado o una columna parcial en una versión válida.
+IF COL_LENGTH('dbo.wallet_recarga_breb_qrs','es_vigente') IS NOT NULL AND (
+ NOT EXISTS(SELECT 1 FROM sys.columns c JOIN sys.default_constraints d ON d.parent_object_id=c.object_id AND d.parent_column_id=c.column_id
+  WHERE c.object_id=OBJECT_ID('dbo.wallet_recarga_breb_qrs') AND c.name='es_vigente' AND TYPE_NAME(c.user_type_id)='bit' AND c.is_nullable=0 AND c.is_computed=0 AND c.is_identity=0
+   AND d.name='df_wrbq_es_vigente' AND REPLACE(REPLACE(REPLACE(d.definition,'(',''),')',''),' ','')='1')
+ OR NOT EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=OBJECT_ID('dbo.wallet_recarga_breb_qrs') AND i.name='uq_wrbq_wallet'
+  AND i.is_unique=1 AND i.is_unique_constraint=0 AND i.is_disabled=0 AND i.ignore_dup_key=0 AND i.has_filter=1
+  AND INDEX_COL('dbo.wallet_recarga_breb_qrs',i.index_id,1)='id_wallet' AND INDEX_COL('dbo.wallet_recarga_breb_qrs',i.index_id,2) IS NULL
+  AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','')='ES_VIGENTE=1'))
+ THROW 59522,N'La vigencia QR instalada no corresponde a la migración 075.',1;
+
 IF EXISTS (
     SELECT 1 FROM (VALUES
         ('dbo.wallet_recarga_breb_qrs', 'uq_wrbq_wallet', 'id_wallet'),
@@ -102,7 +114,10 @@ IF EXISTS (
     WHERE i.index_id IS NULL OR i.is_unique = 0 OR i.is_disabled = 1 OR (i.has_filter = 1 AND NOT (
         esperado.tabla = 'dbo.wallet_recargas_breb' AND esperado.indice = 'uq_wrb_evento'
         AND OBJECT_ID('dbo.wallet_recargas_breb_inbox', 'U') IS NOT NULL
-        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','') = 'ID_EVENTO_SETTLEDISNOTNULL'))
+        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','') = 'ID_EVENTO_SETTLEDISNOTNULL'
+        OR esperado.tabla='dbo.wallet_recarga_breb_qrs' AND esperado.indice='uq_wrbq_wallet'
+        AND COL_LENGTH('dbo.wallet_recarga_breb_qrs','es_vigente') IS NOT NULL
+        AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','')='ES_VIGENTE=1'))
         OR ISNULL(INDEX_COL(esperado.tabla, i.index_id, 1), '') <> esperado.columna
         OR INDEX_COL(esperado.tabla, i.index_id, 2) IS NOT NULL)
     THROW 59522, N'Migración 052 requiere unicidad de QR, referencia, pago y asiento.', 1;
