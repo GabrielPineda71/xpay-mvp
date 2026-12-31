@@ -100,6 +100,31 @@ public class PassportQrClientTests
 
     private const string MinimalOkBody = "{\"id\":\"synthetic-qr-id-001\"}";
 
+    [Theory]
+    [InlineData(false, "0002010102116012PEREIRA (RS)")]
+    [InlineData(true, "0002010102126013PEREIRA (RIS)")]
+    public async Task CreateQrCodeAsync_CiudadAnterior_NoEntregaElQr(bool dynamic, string payload)
+    {
+        var body = JsonSerializer.Serialize(new { id = "synthetic-qr-id-001", qr_code_data = payload });
+        var handler = new FakeHttpMessageHandler(() => FakeHttpMessageHandler.Json(HttpStatusCode.OK, body));
+        var client = CreateClient(handler);
+        await Assert.ThrowsAsync<PassportProtocolException>(() => client.CreateQrCodeAsync(
+            dynamic ? SyntheticDynamicRequest() : SyntheticStaticRequest()));
+    }
+
+    [Theory]
+    [InlineData(false, "0002010102116007PEREIRA")]
+    [InlineData(true, "0002010102126007PEREIRA")]
+    public async Task CreateQrCodeAsync_CiudadCorregida_PreservaContenidoExacto(bool dynamic, string payload)
+    {
+        var body = JsonSerializer.Serialize(new { id = "synthetic-qr-id-001", qr_code_data = payload });
+        var handler = new FakeHttpMessageHandler(() => FakeHttpMessageHandler.Json(HttpStatusCode.OK, body));
+        var response = await CreateClient(handler).CreateQrCodeAsync(
+            dynamic ? SyntheticDynamicRequest() : SyntheticStaticRequest());
+        Assert.Equal(payload, response.QrCodeData);
+        Assert.Equal("synthetic-qr-id-001", response.Id);
+    }
+
     // ── STATIC happy path (Fase 16) ──────────────────────────────────────
 
     [Fact]

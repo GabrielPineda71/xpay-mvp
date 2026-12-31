@@ -63,13 +63,13 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
     let cancelado = false;
     setQrSrc(null);
     setQrError(false);
-    if (recarga?.qrCodeData) {
+    if (recarga?.estado === 'ACTIVO' && recarga.qrCodeData) {
       void QRCode.toDataURL(recarga.qrCodeData, { width: 384, margin: 4, errorCorrectionLevel: 'M' })
         .then(src => { if (!cancelado) setQrSrc(src); })
         .catch(() => { if (!cancelado) setQrError(true); });
     }
     return () => { cancelado = true; };
-  }, [recarga?.qrCodeData, intentoMostrar]);
+  }, [recarga?.qrCodeData, recarga?.estado, intentoMostrar]);
 
   async function consultar(crear: boolean) {
     if (cargando || generando) return;
@@ -104,14 +104,18 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       <p>Escanea este QR desde la app de tu banco e indica el valor que deseas recargar.</p>
       <p>El pago se recibe en XPAY y se abona a tu Wallet cuando el banco lo confirme.</p>
 
-      {qrSrc && (
+      {recarga?.estado === 'RENOVACION_REQUERIDA' && (
+        <p role="status">Tu QR de recarga necesita renovarse. Genera uno nuevo y utiliza esa imagen para tus próximas recargas.</p>
+      )}
+
+      {recarga?.estado === 'ACTIVO' && qrSrc && (
         <div className="wallet-recharge-qr">
           <img src={qrSrc} alt="QR Bre-B para recargar mi Wallet desde mi banco" width={384} height={384} />
           <ShareQrButton imageSrc={qrSrc} fileName="xpay-recarga-breb.png"
             title="Mi QR XPAY para recargar desde mi banco" disabled={cargando || generando} />
         </div>
       )}
-      {recarga?.qrCodeData && !qrSrc && !qrError && <p role="status">Preparando el QR…</p>}
+      {recarga?.estado === 'ACTIVO' && recarga.qrCodeData && !qrSrc && !qrError && <p role="status">Preparando el QR…</p>}
       {qrError && (
         <div role="alert">
           <p>No se pudo mostrar el QR.</p>
@@ -122,9 +126,11 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       )}
       {cargando && <p role="status">{generando ? 'Generando tu QR…' : 'Consultando recargas…'}</p>}
       {error && <p role="alert" className="wallet-receive-error">{error}</p>}
-      {!recarga?.qrCodeData && !cargando && (
+      {!(recarga?.estado === 'ACTIVO' && recarga.qrCodeData) && !cargando && (
         <button type="button" className="wallet-receive-generate-btn" onClick={() => void consultar(true)}>
-          {error ? 'Reintentar generación del QR' : 'Generar mi QR de recarga'}
+          {recarga?.estado === 'RENOVACION_REQUERIDA'
+            ? error ? 'Reintentar renovación del QR' : 'Renovar mi QR de recarga'
+            : error ? 'Reintentar generación del QR' : 'Generar mi QR de recarga'}
         </button>
       )}
       <button type="button" className="wallet-send-secondary-btn" disabled={cargando}

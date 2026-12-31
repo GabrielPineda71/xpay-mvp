@@ -49,7 +49,7 @@ public sealed class WalletRecargaBrebQrService(
                 };
             if (qr.PassportAccountId != accountId || qr.PassportCustomerId != customerId || qr.PassportKeyId != keyId)
                 throw new InvalidOperationException("El destino de este QR requiere revisión antes de volver a usarlo.");
-            if (qr.Estado == "ACTIVO")
+            if (qr.Estado == "ACTIVO" && !PassportQrCityPolicy.RequiereRenovacion(qr.QrCodeData))
             {
                 await tx.CommitAsync(ct);
                 return await RespuestaAsync(qr, ct);
@@ -89,6 +89,7 @@ public sealed class WalletRecargaBrebQrService(
                 || response.KeyId is not null && !MismoId(response.KeyId, keyId)
                 || response.CustomerId is not null && !MismoId(response.CustomerId, customerId))
                 throw new PassportProtocolException("Passport devolvió un QR distinto al solicitado.");
+            PassportQrCityPolicy.ExigirCiudadActualizada(response.QrCodeData);
 
             db.ChangeTracker.Clear();
             await using (var tx = await db.Database.BeginTransactionAsync(ct))
@@ -149,7 +150,13 @@ public sealed class WalletRecargaBrebQrService(
         var recargas = await db.WalletRecargasBreb.AsNoTracking().Where(r => r.IdWallet == qr.IdWallet)
             .OrderByDescending(r => r.Fecha).ThenByDescending(r => r.IdRecarga).Take(20)
             .Select(r => new WalletRecargaBrebItemResponse(r.IdRecarga, r.Valor, r.Fecha, r.Estado)).ToListAsync(ct);
-        return new WalletRecargaBrebQrResponse(qr.IdRecargaQr, qr.Referencia, qr.QrCodeData, qr.Estado, recargas);
+        // La referencia conserva la relación con la Wallet y sus pagos previos.
+        // Sólo cambia la imagen emitida por Passport. Mientras se renueva o su
+        // respuesta sigue pendiente no se debe volver a publicar el QR anterior.
+        var requiereRenovacion = qr.Estado == "ACTIVO" && PassportQrCityPolicy.RequiereRenovacion(qr.QrCodeData);
+        var estado = requiereRenovacion ? "RENOVACION_REQUERIDA" : qr.Estado;
+        var contenido = qr.Estado == "ACTIVO" && !requiereRenovacion ? qr.QrCodeData : null;
+        return new WalletRecargaBrebQrResponse(qr.IdRecargaQr, qr.Referencia, contenido, estado, recargas);
     }
 
     private string ConfigurarId(string key) => Guid.TryParse(config[key], out var id) && id != Guid.Empty

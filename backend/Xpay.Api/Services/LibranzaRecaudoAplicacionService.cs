@@ -161,7 +161,12 @@ public class LibranzaRecaudoAplicacionService
                         ? ResYaAplicado : ResNoConciliable, idLote);
 
             if (lote.Estado is not (LibranzaLoteEstados.PendientePago or LibranzaLoteEstados.PagoEnProceso)
-                || lote.QrEstado != LibranzaLoteEstados.QrGenerado
+                // Renovar la imagen no invalida un pago del QR ya emitido.
+                // EN_CURSO sólo es conciliable si conserva la identidad y los
+                // datos de una emisión previa; nunca la primera generación.
+                || (lote.QrEstado != LibranzaLoteEstados.QrGenerado
+                    && !(lote.QrEstado == LibranzaLoteEstados.QrEnCurso
+                        && lote.FechaQrGenerado is not null && !string.IsNullOrWhiteSpace(lote.QrCodeData)))
                 || string.IsNullOrWhiteSpace(lote.PassportQrId)
                 || lote.IdTransaccionLedgerAplicacion is not null
                 || (lote.PassportPaymentId is not null && !MismoPago(lote.PassportPaymentId, idCanonico))

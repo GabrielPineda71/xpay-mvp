@@ -28,8 +28,9 @@ export function CobroDetalle({ id, actor, inicial }: { id: string; actor: string
           : ['CREATING', 'GENERATION_UNCERTAIN'].includes(cobro.estado) ? <p className="pasarela-notice">Estamos preparando el QR de este pedido. Actualiza su estado sin crear otro cobro.</p>
             : cobro.estado === 'EXPIRED' ? <p className="pasarela-notice">Este QR venció. Consulta su estado antes de volver a cobrar.</p>
               : cobro.estado === 'CANCELLED' ? <p className="pasarela-notice">Este cobro fue cancelado.</p>
-          : <p className="pasarela-notice">Entrega el pedido cuando esta pantalla indique «Pago confirmado».</p>}
-      {vigente && !consulta.error && cobro.qrData && <QrBancario contenido={cobro.qrData} />}
+          : vigente && cobro.qrRequiereRenovacion ? <p className="pasarela-notice pasarela-notice--warn" role="alert">Este QR requiere actualización bancaria. Conserva la referencia y consulta con XPAY antes de volver a cobrar este pedido. Si el cliente ya pagó, consulta el resultado sin repetir el cobro.</p>
+            : <p className="pasarela-notice">Entrega el pedido cuando esta pantalla indique «Pago confirmado».</p>}
+      {vigente && !consulta.error && !cobro.qrRequiereRenovacion && cobro.qrData && <QrBancario contenido={cobro.qrData} />}
       {cobro.estado === 'PENDING' && !vigente && <p>El tiempo de este QR terminó. Actualiza para confirmar su estado.</p>}
       {checkout && !cobroFinalizado(cobro.estado) && <div className="pasarela-actions"><CopiarTexto texto={checkout} label="Copiar enlace de pago" />
         <a className="pasarela-btn pasarela-btn--secondary" href={checkout} target="_blank" rel="noopener noreferrer">Abrir página de pago</a></div>}

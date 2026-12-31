@@ -278,8 +278,8 @@ public sealed class ComercioPasarelaCobrosService(
             """).SingleAsync(ct) == 1) return null;
         var pago = await ObtenerPagoAsync(row.IdPago, ct); var estado = EstadoVisible(row);
         return new(row.IdPublico, row.ComercioNombre, row.ReferenciaPedido, row.Descripcion,
-            row.Monto, row.Moneda, estado, estado == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), pago,
-            estado == "PAID" ? await RetornoPersistidoValidoAsync(row, ct) : null);
+            row.Monto, row.Moneda, estado, estado == "PENDING" && !QrRequiereRenovacion(row) ? row.QrData : null, Utc(row.VenceUtc), pago,
+            estado == "PAID" ? await RetornoPersistidoValidoAsync(row, ct) : null, QrRequiereRenovacion(row));
     }
 
     public async Task<PaginaCobrosPasarelaResponse> ListarAsync(ComercioScope scope, int pagina = 1, int tamano = 25,
@@ -530,6 +530,9 @@ public sealed class ComercioPasarelaCobrosService(
             || result.KeyId is not null && !MismoId(result.KeyId, key) || result.CustomerId is not null && !MismoId(result.CustomerId, customer)
             || (amount.HasValue ? LibranzaRecaudoQrRequestBuilder.ParsearMonto(result.Amount?.Value) != amount || result.Amount?.Currency != "COP" : result.Amount is not null))
             throw new PassportProtocolException("El QR bancario recibido requiere revisión.");
+        // Passport must issue the corrected QR. Never rewrite signed bank data
+        // locally or accept an old-city result recovered after a lost response.
+        PassportQrCityPolicy.ExigirCiudadActualizada(result.QrCodeData);
     }
     internal static async Task<PassportKeyResponseDetail> VerificarDestinoAsync(IPassportHttpClient http,
         IPassportCustomerAccountClient accounts,string keyId, string accountId, string customerId, CancellationToken ct)
@@ -592,11 +595,11 @@ public sealed class ComercioPasarelaCobrosService(
     private async Task<CobroPasarelaResponse> RespuestaAsync(PasarelaCobro row, CancellationToken ct) =>
         new(row.IdPublico, row.ReferenciaPedido, row.Descripcion, row.Monto, row.Moneda, EstadoVisible(row),
             CheckoutBase() + "/pagar/" + tokens.Unprotect(row.TokenProtegido),
-            EstadoVisible(row) == "PENDING" ? row.QrData : null, Utc(row.VenceUtc), Utc(row.CreadoUtc),
+            EstadoVisible(row) == "PENDING" && !QrRequiereRenovacion(row) ? row.QrData : null, Utc(row.VenceUtc), Utc(row.CreadoUtc),
             row.CompradorNombre, row.CompradorEmail, await ObtenerPagoAsync(row.IdPago, ct),
             row.IdIntegracion.HasValue ? "API" : "POS",row.IdEstablecimiento,
             await db.ComercioEstablecimientos.AsNoTracking().Where(x=>x.IdEstablecimiento==row.IdEstablecimiento).Select(x=>x.NombreEstablecimiento).SingleOrDefaultAsync(ct),
-            await ObtenerLiquidacionAsync(row, ct));
+            await ObtenerLiquidacionAsync(row, ct), QrRequiereRenovacion(row));
     private async Task<LiquidacionPasarelaResponse?> ObtenerLiquidacionAsync(PasarelaCobro row, CancellationToken ct)
     {
         if (row.Estado == "REVIEW") return null;
@@ -613,8 +616,14 @@ public sealed class ComercioPasarelaCobrosService(
     }
     internal static string EstadoVisible(PasarelaCobro row) => row.Estado is "PENDING" or "CREATING" or "GENERATION_UNCERTAIN"
         && row.VenceUtc <= DateTime.UtcNow ? "EXPIRED" : row.Estado;
-    private static QrFijoPasarelaResponse FijoResponse(PasarelaQrFijo row) => new(row.IdPublico,row.Nombre,row.Estado,
-        row.Estado == "ACTIVE" ? row.QrData : null,row.IdEstablecimiento,Utc(row.CreadoUtc));
+    internal static bool QrRequiereRenovacion(PasarelaCobro row) => EstadoVisible(row) == "PENDING"
+        && PassportQrCityPolicy.RequiereRenovacion(row.QrData);
+    internal static QrFijoPasarelaResponse FijoResponse(PasarelaQrFijo row)
+    {
+        var renovar = row.Estado == "ACTIVE" && PassportQrCityPolicy.RequiereRenovacion(row.QrData);
+        return new(row.IdPublico,row.Nombre,row.Estado,
+            row.Estado == "ACTIVE" && !renovar ? row.QrData : null,row.IdEstablecimiento,Utc(row.CreadoUtc),renovar);
+    }
     // SQL datetime2 stores UTC ticks without a timezone suffix. Mark the
     // outgoing value only; never shift stored ticks or Colombia cutoff dates.
     private static DateTime Utc(DateTime value)=>DateTime.SpecifyKind(value,DateTimeKind.Utc);

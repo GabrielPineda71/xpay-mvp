@@ -15,16 +15,18 @@ export interface CobroPasarela {
   compradorNombre?: string | null; compradorEmail?: string | null; pago?: PagoPasarela | null;
   canal?: string; idEstablecimiento?: number; nombreEstablecimiento?: string | null;
   liquidacion?: LiquidacionPasarela | null;
+  qrRequiereRenovacion?: boolean;
 }
 export interface CobroPublico {
   idPublico: string; comercio: string; referenciaPedido: string; monto: number; moneda: string;
   estado: string; qrData?: string | null; venceUtc: string; pago?: PagoPasarela | null; retornoUrl?: string | null;
+  qrRequiereRenovacion?: boolean;
 }
 export interface CrearCobro {
   monto: number; referenciaPedido: string; descripcion?: string | null; idEstablecimiento?: number;
   compradorNombre?: string | null; compradorEmail?: string | null;
 }
-export interface QrFijoPasarela { idPublico: string; nombre: string; estado: string; qrData?: string | null; idEstablecimiento: number; creadoUtc: string; }
+export interface QrFijoPasarela { idPublico: string; nombre: string; estado: string; qrData?: string | null; idEstablecimiento: number; creadoUtc: string; qrRequiereRenovacion?: boolean; }
 export interface IngresoPasarela extends PagoPasarela { idCobroPublico?: string | null; idQrFijoPublico?: string | null; liquidacion?: LiquidacionPasarela | null; }
 export interface PaginaCobros { items: CobroPasarela[]; pagina: number; tamano: number; total: number; }
 export interface ResumenPasarela {

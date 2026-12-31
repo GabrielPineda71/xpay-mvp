@@ -93,6 +93,63 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
     expect(consultasQr).toBe(2);
   });
 
+  it('renueva el QR indicado por la API y conserva las recargas anteriores', async () => {
+    const anterior = {
+      ...QR, estado: 'RENOVACION_REQUERIDA', qrCodeData: null,
+      recargas: [{ idRecarga: 15, valor: 12345, fecha: '2026-11-17T20:00:00Z', estado: 'APLICADA' }],
+    };
+    const actualizado = { ...anterior, estado: 'ACTIVO', qrCodeData: 'payload-nuevo-emitido-por-api' };
+    mockGet.mockResolvedValue({ success: true, data: anterior });
+    mockPost.mockResolvedValue({ success: true, data: actualizado });
+    render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
+
+    expect(await screen.findByText(/Tu QR de recarga necesita renovarse/)).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enviar a WhatsApp' })).not.toBeInTheDocument();
+    expect(mockToDataURL).not.toHaveBeenCalled();
+    expect(screen.getByText('$ 12.345')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Renovar mi QR de recarga' }));
+
+    expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledExactlyOnceWith(ENDPOINT, {}, undefined, 45_000);
+    expect(mockToDataURL).toHaveBeenCalledExactlyOnceWith(actualizado.qrCodeData, expect.any(Object));
+    expect(screen.getByRole('button', { name: 'Enviar a WhatsApp' })).toBeEnabled();
+    expect(screen.getByText('$ 12.345')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Renovar mi QR de recarga' })).not.toBeInTheDocument();
+  });
+
+  it.each(['RENOVACION_REQUERIDA', 'GENERANDO', 'PENDIENTE'])(
+    'no muestra ni comparte una imagen recibida en estado %s', async estado => {
+      mockGet.mockResolvedValue({ success: true, data: { ...QR, estado } });
+      render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
+
+      await screen.findByRole('button', { name: estado === 'RENOVACION_REQUERIDA' ? 'Renovar mi QR de recarga' : 'Generar mi QR de recarga' });
+      expect(screen.queryByRole('img')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Enviar a WhatsApp' })).not.toBeInTheDocument();
+      expect(mockToDataURL).not.toHaveBeenCalled();
+      expect(mockPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it('recupera por consulta una renovación con respuesta perdida sin repetir la creación', async () => {
+    const renovacion = { ...QR, estado: 'RENOVACION_REQUERIDA', qrCodeData: null };
+    let creado = false;
+    mockGet.mockImplementation(() => Promise.resolve({ success: true, data: creado ? QR : renovacion }));
+    mockPost.mockImplementation(async () => {
+      creado = true;
+      throw new HttpUncertainError('Respuesta pendiente');
+    });
+    render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Renovar mi QR de recarga' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/pendiente de confirmar/);
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Actualizar estado' }));
+
+    expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockGet).toHaveBeenCalledTimes(2);
+  });
+
   it('consulta una generación incierta y recupera el QR sin repetir el POST', async () => {
     let creado = false;
     mockGet.mockImplementation((path: string) => path === ENDPOINT

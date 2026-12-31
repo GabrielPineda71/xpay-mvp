@@ -88,6 +88,66 @@ describe('RecaudoLotesEmpresa', () => {
     expect(screen.queryByRole('button', { name: 'Generar QR de pago' })).not.toBeInTheDocument();
   });
 
+  it('renueva un QR anterior sobre el mismo lote sin cambiar referencia ni valor', async () => {
+    const anterior = lote({ estado: 'PENDIENTE_PAGO', qrEstado: 'GENERADO', qrCodeData: 'qr-anterior', qrRequiereRenovacion: true });
+    const actual = { ...anterior, qrCodeData: 'qr-nuevo-del-proveedor', qrRequiereRenovacion: false };
+    rutasGet([anterior], anterior);
+    mockPost.mockResolvedValue({ success: true, data: actual });
+    const user = userEvent.setup();
+    render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="ADMIN_EMPRESA" />);
+    await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
+    expect(await screen.findByText(/El QR anterior necesita actualizarse/)).toBeInTheDocument();
+    expect(screen.queryByAltText('QR de pago del lote 5')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Generar QR de pago' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Renovar QR del lote' }));
+    await screen.findByAltText('QR de pago del lote 5');
+    expect(mockPost).toHaveBeenCalledTimes(1);
+    expect(mockPost).toHaveBeenCalledWith('/api/libranza/empresa/lotes/5/qr?idConvenio=3', {}, undefined, 45_000);
+    expect(screen.getByText('XPL-ABC123')).toBeInTheDocument();
+    expect(screen.getAllByText(/515.000/).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Renovar QR del lote' })).not.toBeInTheDocument();
+  });
+
+  it('consulta no publica el QR anterior ni ofrece renovar o cancelar', async () => {
+    const anterior = lote({ estado: 'PENDIENTE_PAGO', qrEstado: 'GENERADO', qrCodeData: 'qr-anterior', qrRequiereRenovacion: true });
+    rutasGet([anterior], anterior);
+    const user = userEvent.setup();
+    render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="CONSULTA_EMPRESA" />);
+    await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
+    await screen.findByText(/El QR anterior necesita actualizarse/);
+    expect(screen.queryByAltText('QR de pago del lote 5')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Renovar QR del lote' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancelar lote' })).not.toBeInTheDocument();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it.each(['PAGO_EN_PROCESO', 'APLICADO', 'REQUIERE_REVISION', 'CANCELADO'])(
+    'no ofrece renovar el QR en estado %s aunque conserve la marca histórica', async estado => {
+      const anterior = lote({ estado, qrEstado: 'GENERADO', qrCodeData: 'qr-anterior', qrRequiereRenovacion: true });
+      rutasGet([anterior], anterior);
+      const user = userEvent.setup();
+      render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="ADMIN_EMPRESA" />);
+      await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
+      await screen.findByText(/Lote #5 · corte 2026-11-30/);
+      expect(screen.queryByAltText('QR de pago del lote 5')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Renovar QR del lote' })).not.toBeInTheDocument();
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+  it('renovación incierta conserva el lote y no presenta el QR antiguo', async () => {
+    const anterior = lote({ estado: 'PENDIENTE_PAGO', qrEstado: 'GENERADO', qrCodeData: 'qr-anterior', qrRequiereRenovacion: true });
+    rutasGet([anterior], anterior);
+    mockPost.mockRejectedValue(new HttpUncertainError('timeout'));
+    const user = userEvent.setup();
+    render(<RecaudoLotesEmpresa idConvenio={3} rolEmpresa="OPERADOR_EMPRESA" />);
+    await user.click(await screen.findByRole('button', { name: 'Ver lote #5' }));
+    await user.click(await screen.findByRole('button', { name: 'Renovar QR del lote' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(MENSAJE_QR_INCIERTO);
+    expect(screen.getByText('XPL-ABC123')).toBeInTheDocument();
+    expect(screen.queryByAltText('QR de pago del lote 5')).not.toBeInTheDocument();
+    expect(mockPost).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['timeout', new HttpUncertainError('t')],
     ['502 Passport', new ApiError('No fue posible generar el QR. Intente de nuevo.', 502)],

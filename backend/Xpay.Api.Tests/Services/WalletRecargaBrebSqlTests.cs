@@ -21,6 +21,177 @@ public sealed class WalletRecargaBrebSqlTests
     private const string Cliente = "22222222-2222-4222-8222-222222222222";
     private const string Llave = "33333333-3333-4333-8333-333333333333";
 
+    [Theory]
+    [InlineData("PEREIRA (RS)")]
+    [InlineData("PEREIRA (RIS)")]
+    public async Task Consulta_de_qr_con_ciudad_anterior_pide_renovacion_sin_publicar_la_imagen(string ciudad)
+    {
+        if (!TryConnection(out var cs)) return;
+        var creados = new Creados();
+        try
+        {
+            var wallet = await SembrarAsync(cs, creados);
+            var anterior = await EstablecerQrCiudadAsync(cs, wallet.IdWallet, ciudad);
+            var cliente = new ClienteQr();
+            await using var db = Contexto(cs);
+
+            var resultado = await QrServicio(db, cliente).ObtenerAsync(wallet.IdPersona, wallet.IdUsuario);
+
+            Assert.NotNull(resultado);
+            Assert.Equal("RENOVACION_REQUERIDA", resultado.Estado);
+            Assert.Null(resultado.QrCodeData);
+            Assert.Equal(anterior.IdRecargaQr, resultado.IdRecargaQr);
+            Assert.Equal(wallet.Referencia, resultado.Referencia);
+            Assert.Empty(cliente.Solicitudes);
+            var almacenado = await db.WalletRecargaBrebQrs.AsNoTracking().SingleAsync(q => q.IdWallet == wallet.IdWallet);
+            Assert.Equal("ACTIVO", almacenado.Estado);
+            Assert.Equal(anterior.QrCodeData, almacenado.QrCodeData);
+            await SinAbonoAsync(cs, wallet.IdWallet);
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
+
+    [Fact]
+    public async Task Renovar_qr_conserva_referencia_historial_y_abona_una_vez_cada_pago()
+    {
+        if (!TryConnection(out var cs)) return;
+        var creados = new Creados();
+        try
+        {
+            var wallet = await SembrarAsync(cs, creados);
+            var anterior = await EstablecerQrCiudadAsync(cs, wallet.IdWallet, "PEREIRA (RIS)");
+            var primerPago = Evento(NuevoPago(creados), wallet.Referencia, 25_000m);
+            await ProcesarAsync(cs, primerPago);
+            var cliente = new ClienteQr { QrCodeData = CodigoQrCiudad("PEREIRA") };
+            await using var db = Contexto(cs);
+            var servicio = QrServicio(db, cliente);
+
+            var renovado = await servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario);
+            var reutilizado = await servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario);
+
+            Assert.Equal(anterior.IdRecargaQr, renovado.IdRecargaQr);
+            Assert.Equal(wallet.Referencia, renovado.Referencia);
+            Assert.Equal("ACTIVO", renovado.Estado);
+            Assert.Equal(CodigoQrCiudad("PEREIRA"), renovado.QrCodeData);
+            Assert.Equal(renovado.QrCodeData, reutilizado.QrCodeData);
+            Assert.Equal(25_000m, Assert.Single(renovado.Recargas).Valor);
+            Assert.Equal(wallet.Referencia, Assert.Single(cliente.Solicitudes).QrCodeReference);
+            var guardado = await db.WalletRecargaBrebQrs.AsNoTracking().SingleAsync(q => q.IdWallet == wallet.IdWallet);
+            Assert.Equal(anterior.FechaCreacion, guardado.FechaCreacion);
+            Assert.NotEqual(anterior.PassportQrId, guardado.PassportQrId);
+            Assert.Equal(25_000m, await SaldoAsync(cs, wallet.IdWallet));
+
+            // Una imagen anterior conserva su dueño. Ni el replay de ese pago
+            // ni el replay de otro pago tras renovar puede duplicar el abono.
+            await ProcesarAsync(cs, primerPago);
+            var segundoPago = Evento(NuevoPago(creados), wallet.Referencia, 10_000m);
+            await Task.WhenAll(ProcesarAsync(cs, segundoPago), ProcesarAsync(cs, segundoPago));
+            Assert.Equal(35_000m, await SaldoAsync(cs, wallet.IdWallet));
+            Assert.Equal(2, await db.WalletRecargasBreb.CountAsync(r => r.IdWallet == wallet.IdWallet));
+            Assert.Equal(2, await db.WalletMovimientos.CountAsync(r => r.IdWallet == wallet.IdWallet));
+            Assert.Equal(1, await db.WalletRecargaBrebQrs.CountAsync(q => q.IdWallet == wallet.IdWallet));
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
+
+    [Theory]
+    [InlineData("PEREIRA (RS)")]
+    [InlineData("PEREIRA (RIS)")]
+    public async Task Passport_no_puede_publicar_otro_qr_con_la_ciudad_anterior(string ciudad)
+    {
+        if (!TryConnection(out var cs)) return;
+        var creados = new Creados();
+        try
+        {
+            var wallet = await SembrarAsync(cs, creados, crearQr: false);
+            var cliente = new ClienteQr { QrCodeData = CodigoQrCiudad(ciudad) };
+            await using var db = Contexto(cs);
+            var servicio = QrServicio(db, cliente);
+
+            await Assert.ThrowsAsync<PassportProtocolException>(() => servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario));
+            var resultado = await servicio.ObtenerAsync(wallet.IdPersona, wallet.IdUsuario);
+            Assert.Equal("GENERANDO", resultado!.Estado);
+            Assert.Null(resultado.QrCodeData);
+            var guardado = await db.WalletRecargaBrebQrs.AsNoTracking().SingleAsync(q => q.IdWallet == wallet.IdWallet);
+            Assert.Null(guardado.PassportQrId);
+            Assert.Null(guardado.QrCodeData);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario));
+            Assert.Single(cliente.Solicitudes);
+            await SinAbonoAsync(cs, wallet.IdWallet);
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
+
+    [Fact]
+    public async Task Renovacion_simultanea_y_consulta_no_publican_el_payload_anterior_ni_crean_otro_qr()
+    {
+        if (!TryConnection(out var cs)) return;
+        var creados = new Creados();
+        var inicio = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continuar = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<WalletRecargaBrebQrResponse>? primera = null;
+        try
+        {
+            var wallet = await SembrarAsync(cs, creados);
+            var anterior = await EstablecerQrCiudadAsync(cs, wallet.IdWallet, "PEREIRA (RS)");
+            var cliente = new ClienteQr
+            {
+                QrCodeData = CodigoQrCiudad("PEREIRA"),
+                AntesDeResponder = async () => { inicio.SetResult(); await continuar.Task; },
+            };
+            await using var db = Contexto(cs);
+            primera = QrServicio(db, cliente).GenerarAsync(wallet.IdPersona, wallet.IdUsuario);
+            await inicio.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await using var concurrente = Contexto(cs);
+            var otroCliente = new ClienteQr();
+            var servicioConcurrente = QrServicio(concurrente, otroCliente);
+
+            var consulta = await servicioConcurrente.ObtenerAsync(wallet.IdPersona, wallet.IdUsuario);
+            Assert.Equal("GENERANDO", consulta!.Estado);
+            Assert.Null(consulta.QrCodeData);
+            Assert.Equal(anterior.IdRecargaQr, consulta.IdRecargaQr);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => servicioConcurrente.GenerarAsync(wallet.IdPersona, wallet.IdUsuario));
+            Assert.Empty(otroCliente.Solicitudes);
+            continuar.SetResult();
+            Assert.Equal("ACTIVO", (await primera).Estado);
+            Assert.Single(cliente.Solicitudes);
+            await SinAbonoAsync(cs, wallet.IdWallet);
+        }
+        finally
+        {
+            continuar.TrySetResult();
+            try { if (primera is not null) await primera; }
+            finally { await LimpiarAsync(cs, creados); }
+        }
+    }
+
+    [Fact]
+    public async Task Renovacion_incierta_no_vuelve_a_mostrar_el_qr_anterior()
+    {
+        if (!TryConnection(out var cs)) return;
+        var creados = new Creados();
+        try
+        {
+            var wallet = await SembrarAsync(cs, creados);
+            var anterior = await EstablecerQrCiudadAsync(cs, wallet.IdWallet, "PEREIRA (RS)");
+            var cliente = new ClienteQr { ErrorInicial = new PassportTransportException("Sin respuesta.") };
+            await using var db = Contexto(cs);
+            var servicio = QrServicio(db, cliente);
+
+            await Assert.ThrowsAsync<PassportTransportException>(() => servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario));
+            var consulta = await servicio.ObtenerAsync(wallet.IdPersona, wallet.IdUsuario);
+            Assert.Equal("GENERANDO", consulta!.Estado);
+            Assert.Null(consulta.QrCodeData);
+            var almacenado = await db.WalletRecargaBrebQrs.AsNoTracking().SingleAsync(q => q.IdWallet == wallet.IdWallet);
+            Assert.Equal(anterior.QrCodeData, almacenado.QrCodeData);
+            Assert.Equal(wallet.Referencia, almacenado.Referencia);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => servicio.GenerarAsync(wallet.IdPersona, wallet.IdUsuario));
+            Assert.Single(cliente.Solicitudes);
+            await SinAbonoAsync(cs, wallet.IdWallet);
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
+
     [Fact]
     public async Task Generar_qr_reutiliza_la_referencia_y_deja_el_valor_a_cargo_del_banco()
     {
@@ -604,13 +775,16 @@ public sealed class WalletRecargaBrebSqlTests
     {
         public List<PassportCreateQrCodeRequest> Solicitudes { get; } = [];
         public Exception? ErrorInicial { get; init; }
+        public string? QrCodeData { get; init; }
         public Func<Task>? AntesDeResponder { get; init; }
         public async Task<PassportQrCodeResponse> CreateQrCodeAsync(PassportCreateQrCodeRequest request, CancellationToken cancellationToken = default)
         {
             Solicitudes.Add(request);
             if (AntesDeResponder is not null) await AntesDeResponder();
             if (Solicitudes.Count == 1 && ErrorInicial is not null) throw ErrorInicial;
-            return RespuestaQr(request);
+            var response = RespuestaQr(request);
+            if (QrCodeData is not null) response.QrCodeData = QrCodeData;
+            return response;
         }
 
         public Task<PassportDecodeQrCodeResponse> DecodeQrCodeAsync(PassportDecodeQrCodeRequest request, CancellationToken cancellationToken = default) => throw new NotSupportedException();
@@ -644,6 +818,19 @@ public sealed class WalletRecargaBrebSqlTests
         QrCodeReference = LibranzaRecaudoReferencia.PrefijoPassportQr + request.QrCodeReference,
         QrCodeData = "000201010211" + request.QrCodeReference,
     };
+
+    // Payload sintético para probar lectura de metadatos; no es un QR bancario
+    // pagable ni pretende construir o comprobar una firma del proveedor.
+    private static string CodigoQrCiudad(string ciudad) => "00020101021160" + ciudad.Length.ToString("D2", CultureInfo.InvariantCulture) + ciudad;
+
+    private static async Task<WalletRecargaBrebQr> EstablecerQrCiudadAsync(string cs, long idWallet, string ciudad)
+    {
+        await using var db = Contexto(cs);
+        var qr = await db.WalletRecargaBrebQrs.SingleAsync(q => q.IdWallet == idWallet);
+        qr.QrCodeData = CodigoQrCiudad(ciudad);
+        await db.SaveChangesAsync();
+        return qr;
+    }
 
     private sealed class TransporteQr : IPassportHttpClient
     {
