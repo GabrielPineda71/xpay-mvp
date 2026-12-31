@@ -64,7 +64,10 @@ public sealed class WalletQrVigenciaSqlTests
         if (!legacy) await f.Apply("075_wallet_qr_vigencia.sql");
         var change = scenario switch
         {
-            "columna_nula" => "ALTER TABLE dbo.wallet_recarga_breb_qrs ALTER COLUMN es_vigente BIT NULL;",
+            // SQL Server requires removing the dependent filtered index before
+            // arranging the invalid column. Restore the same index so only the
+            // nullability differs when migration075 validates the fixture.
+            "columna_nula" => "DROP INDEX uq_wrbq_wallet ON dbo.wallet_recarga_breb_qrs;ALTER TABLE dbo.wallet_recarga_breb_qrs ALTER COLUMN es_vigente BIT NULL;CREATE UNIQUE INDEX uq_wrbq_wallet ON dbo.wallet_recarga_breb_qrs(id_wallet) WHERE es_vigente=1;",
             "default_cero" => "ALTER TABLE dbo.wallet_recarga_breb_qrs DROP CONSTRAINT df_wrbq_es_vigente;ALTER TABLE dbo.wallet_recarga_breb_qrs ADD CONSTRAINT df_wrbq_es_vigente DEFAULT(0) FOR es_vigente;",
             "indice_sin_filtro" => "DROP INDEX uq_wrbq_wallet ON dbo.wallet_recarga_breb_qrs;CREATE UNIQUE INDEX uq_wrbq_wallet ON dbo.wallet_recarga_breb_qrs(id_wallet);",
             "indice_deshabilitado" => "ALTER INDEX uq_wrbq_wallet ON dbo.wallet_recarga_breb_qrs DISABLE;",
