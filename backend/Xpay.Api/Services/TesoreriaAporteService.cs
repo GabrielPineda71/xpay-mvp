@@ -71,7 +71,18 @@ public sealed class TesoreriaAporteService(XpayDbContext db, IConfiguration conf
         if (pin is null) throw new UnauthorizedAccessException("Se requiere un PIN transaccional vigente.");
         var inbox = await db.WalletRecargasBrebInbox.AsNoTracking().SingleOrDefaultAsync(x => x.IdInbox == request.IdCaso, ct)
             ?? throw new KeyNotFoundException();
-        ExigirCaso(inbox, request);
+        try { ExigirCaso(inbox, request); }
+        catch (InvalidOperationException)
+        {
+            // An identical confirmation may have committed its receipt and
+            // classified the inbox between the two initial reads. Recover only
+            // that same operation, with the usual actor/account/hash checks.
+            // An unrelated change or another product keeps the original guard.
+            previous = await db.TesoreriaAportes.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.IdOperacion == request.IdOperacion, ct);
+            if (previous is null) throw;
+            return Replay(previous, actor, source.IdCuentaOperativa, hash);
+        }
         var paymentId = PassportInboundOwnershipService.Canonical(inbox.PassportPaymentId);
         var expectedAccount = config[PassportOptions.EnvOperationalAccountId]!;
         if (!MismaCuenta(inbox.PassportAccountId, expectedAccount)) throw new InvalidOperationException("El ingreso no pertenece a esta cuenta operativa.");
