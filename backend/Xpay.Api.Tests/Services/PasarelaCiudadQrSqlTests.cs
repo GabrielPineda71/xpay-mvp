@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Xpay.Api.DTOs;
+using Xpay.Api.Exceptions;
 using Xpay.Api.Models;
 using Xpay.Api.Services;
 using Xunit;
@@ -15,7 +16,15 @@ public sealed class PasarelaCiudadQrSqlTests
     {
         if (!PasarelaSqlFixture.Conexion(out var cs)) return;
         await using var f = new PasarelaSqlFixture(cs); await f.SembrarAsync();
-        var key = Guid.NewGuid(); var initial = await f.CrearAsync(key: key);
+        var key = Guid.NewGuid();
+        // Keep the original request for the replay. Rebuilding it from SQL
+        // would also rebuild decimal scale (5000m -> 5000.00m), so it would no
+        // longer prove that exactly the same creation request was retried.
+        var request = new CrearCobroPasarelaRequest(5000m, "pedido-ciudad-" + key.ToString("N"),
+            Descripcion: "Compra sintética", IdEstablecimiento: f.Sede,
+            CompradorNombre: "Comprador sintético", CompradorEmail: "comprador@example.invalid");
+        CobroPasarelaResponse initial;
+        await using (var create = f.Abrir()) initial = await f.Core(create).CrearAsync(f.Scope, request, key);
         PasarelaCobro before;
         await using (var seed = f.Abrir())
         {
@@ -28,8 +37,9 @@ public sealed class PasarelaCiudadQrSqlTests
             var core = f.Core(read);
             var byId = await core.ObtenerAsync(f.Scope, initial.IdPublico);
             var byIntent = await core.ObtenerIntentoAsync(f.Scope, key);
-            var replay = await core.CrearAsync(f.Scope, new CrearCobroPasarelaRequest(before.Monto, before.ReferenciaPedido,
-                IdEstablecimiento: f.Sede), key);
+            var replay = await core.CrearAsync(f.Scope, request, key);
+            await Assert.ThrowsAsync<IdempotencyConflictException>(() => core.CrearAsync(f.Scope, request with { Monto = 5001m }, key));
+            await Assert.ThrowsAsync<IdempotencyConflictException>(() => core.CrearAsync(f.Scope, request with { Descripcion = "Otro concepto" }, key));
             foreach (var result in new[] { byId, byIntent, replay })
             {
                 Assert.NotNull(result); Assert.Equal(initial.IdPublico, result.IdPublico);
