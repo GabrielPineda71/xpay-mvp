@@ -31,6 +31,7 @@ export interface Lote {
   fechaAplicacion:   string | null;
   motivoRevision:    string | null;
   detalles:          LoteDetalle[];
+  qrRequiereRenovacion?: boolean;
 }
 
 type ApiOk<T> = { success: boolean; data: T };
@@ -102,13 +103,13 @@ export function RecaudoLotesEmpresa({ idConvenio, rolEmpresa }: { idConvenio: nu
   useEffect(() => {
     let vigente = true;
     setQrImagen(null);
-    if (lote?.estado === 'PENDIENTE_PAGO' && lote.qrCodeData) {
+    if (lote?.estado === 'PENDIENTE_PAGO' && lote.qrCodeData && !lote.qrRequiereRenovacion) {
       QRCode.toDataURL(lote.qrCodeData, { width: 280, margin: 2, color: { dark: '#1a202c' } })
         .then(url => { if (vigente) setQrImagen(url); })
         .catch(() => { if (vigente) setError('No fue posible dibujar el QR; usa la referencia y el valor exacto.'); });
     }
     return () => { vigente = false; };
-  }, [lote?.idLote, lote?.estado, lote?.qrCodeData]);
+  }, [lote?.idLote, lote?.estado, lote?.qrCodeData, lote?.qrRequiereRenovacion]);
 
   async function accion(fn: () => Promise<Lote>, ok: string, porDefecto: string, incierto?: string) {
     setOcupado(true); setError(''); setAviso('');
@@ -192,13 +193,15 @@ export function RecaudoLotesEmpresa({ idConvenio, rolEmpresa }: { idConvenio: nu
       {lote && (
         <section aria-label={`Lote ${lote.idLote}`} style={{ border: '1px solid #e2e8f0', borderRadius: '8px', padding: '1rem' }}>
           <h4 style={{ marginTop: 0 }}>Lote #{lote.idLote} · corte {lote.fechaCorte} · {ETIQUETA_ESTADO[lote.estado] ?? lote.estado}</h4>
-          <p style={{ fontSize: '0.85rem' }}>{DESCRIPCION_ESTADO[lote.estado] ?? lote.estado}</p>
+          <p style={{ fontSize: '0.85rem' }}>{lote.estado === 'PENDIENTE_PAGO' && lote.qrRequiereRenovacion
+            ? 'El QR anterior necesita actualizarse. Renueva el QR de este mismo lote antes de pagar; se conservan el valor y la referencia.'
+            : DESCRIPCION_ESTADO[lote.estado] ?? lote.estado}</p>
           {lote.motivoRevision && <p style={{ fontSize: '0.8rem', color: '#92400e' }}>Motivo: {lote.motivoRevision}</p>}
           <div style={{ fontSize: '0.9rem', marginBottom: '0.75rem' }}>
             Valor exacto a pagar: <strong>{fmt(lote.montoTotal)}</strong> · Referencia: <code>{lote.referenciaPublica}</code>
           </div>
 
-          {qrImagen && (
+          {qrImagen && lote.estado === 'PENDIENTE_PAGO' && !lote.qrRequiereRenovacion && (
             <img src={qrImagen} alt={`QR de pago del lote ${lote.idLote}`} width={280} height={280}
               style={{ display: 'block', marginBottom: '0.75rem' }} />
           )}
@@ -207,6 +210,11 @@ export function RecaudoLotesEmpresa({ idConvenio, rolEmpresa }: { idConvenio: nu
             {opera && lote.estado === 'BORRADOR' && (
               <button type="button" className="btn-search" disabled={ocupado} onClick={() => generarQr(lote)}>
                 {ocupado ? 'Procesando...' : 'Generar QR de pago'}
+              </button>
+            )}
+            {opera && lote.estado === 'PENDIENTE_PAGO' && lote.qrRequiereRenovacion && (
+              <button type="button" className="btn-search" disabled={ocupado} onClick={() => generarQr(lote)}>
+                {ocupado ? 'Procesando...' : 'Renovar QR del lote'}
               </button>
             )}
             <button type="button" className="btn-link" disabled={ocupado} onClick={() => abrirLote(lote.idLote)}>

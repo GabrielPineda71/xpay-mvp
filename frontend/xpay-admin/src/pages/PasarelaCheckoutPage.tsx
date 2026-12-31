@@ -27,13 +27,14 @@ export function PasarelaCheckoutPage() {
           {cobro.pago && <p>Confirmado: {fmtDate(cobro.pago.fecha)}</p>}
           {retorno && <a className="pasarela-btn" href={retorno} rel="noreferrer">Continuar en la tienda</a>}
         </div> : <>
-          {vigente && !consulta.error && cobro.qrData && <>
+          {vigente && !consulta.error && !cobro.qrRequiereRenovacion && cobro.qrData && <>
             <QrBancario contenido={cobro.qrData} nombre="QR bancario para pagar este pedido" />
             <p>Abre tu app bancaria, elige pagar con QR y escanea esta imagen.</p>
             <p><small>¿Estás en el mismo celular? Descarga el QR y selecciónalo desde tu banco, si permite cargar imágenes.</small></p>
             <p><small>Válido hasta {fmtDate(cobro.venceUtc)}. Comprueba el comercio y el valor antes de pagar.</small></p>
           </>}
-          {cobro.estado === 'EXPIRED' || cobro.estado === 'PENDING' && !vigente ? <p className="pasarela-notice pasarela-notice--warn">El tiempo de este QR terminó. No lo pagues; consulta con el comercio.</p>
+          {vigente && cobro.qrRequiereRenovacion ? <p className="pasarela-notice pasarela-notice--warn" role="alert">Este QR requiere actualización bancaria y no está disponible para pagar. Consulta con el comercio. Si ya pagaste, conserva tu comprobante y no vuelvas a pagar.</p>
+            : cobro.estado === 'EXPIRED' || cobro.estado === 'PENDING' && !vigente ? <p className="pasarela-notice pasarela-notice--warn">El tiempo de este QR terminó. No lo pagues; consulta con el comercio.</p>
             : cobro.estado === 'CANCELLED' ? <p className="pasarela-notice">El comercio canceló este cobro.</p>
               : cobro.estado === 'REVIEW' ? <p className="pasarela-notice pasarela-notice--warn">Estamos revisando el ingreso. Si ya pagaste, no repitas el pago y conserva tu comprobante bancario.</p>
                 : <p className="pasarela-notice">Esperamos la confirmación del banco. Si ya pagaste, actualiza el estado; no necesitas pagar otra vez.</p>}

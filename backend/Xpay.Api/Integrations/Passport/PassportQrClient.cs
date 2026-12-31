@@ -1,3 +1,5 @@
+using Xpay.Api.Common;
+
 namespace Xpay.Api.Integrations.Passport;
 
 // XPAY-298 — implementación de IPassportQrClient sobre IPassportHttpClient
@@ -242,6 +244,7 @@ public sealed class PassportQrClient : IPassportQrClient
     {
         if (response is null || string.IsNullOrWhiteSpace(response.Id))
             throw new PassportProtocolException("Respuesta de Passport sin qr id (Create QR Code).");
+        PassportQrCityPolicy.ExigirCiudadActualizada(response.QrCodeData);
         return response;
     }
 }

@@ -19,13 +19,13 @@ public sealed record CobroPasarelaResponse(Guid IdPublico, string ReferenciaPedi
     string? QrData, DateTime VenceUtc, DateTime CreadoUtc,
     string? CompradorNombre, string? CompradorEmail, PagoPasarelaResponse? Pago,
     string Canal = "POS", long? IdEstablecimiento = null, string? NombreEstablecimiento = null,
-    LiquidacionPasarelaResponse? Liquidacion = null);
+    LiquidacionPasarelaResponse? Liquidacion = null, bool QrRequiereRenovacion = false);
 public sealed record CobroPasarelaPublicoResponse(Guid IdPublico, string Comercio,
     string ReferenciaPedido, string? Descripcion, decimal Monto, string Moneda,
     string Estado, string? QrData, DateTime VenceUtc, PagoPasarelaResponse? Pago,
-    string? RetornoUrl = null);
+    string? RetornoUrl = null, bool QrRequiereRenovacion = false);
 public sealed record QrFijoPasarelaResponse(Guid IdPublico, string Nombre, string Estado,
-    string? QrData, long IdEstablecimiento, DateTime CreadoUtc);
+    string? QrData, long IdEstablecimiento, DateTime CreadoUtc, bool QrRequiereRenovacion = false);
 public sealed record PaginaCobrosPasarelaResponse(IReadOnlyList<CobroPasarelaResponse> Items,
     int Pagina, int Tamano, int Total);
 public sealed record ResumenPasarelaResponse(int CobrosPagados, decimal TotalCobros,

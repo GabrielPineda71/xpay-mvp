@@ -74,8 +74,9 @@ export function QrFijoPanel({ user, establecimientos, puedeCrearQrFijos }: { use
     <div className={`pasarela-grid${!pendiente && !puedeCrearQrFijos ? ' pasarela-grid--single' : ''}`}><section className="pasarela-panel"><h2>QR del mostrador</h2>
       {lista.data && lista.data.length > 0 && <label className="pasarela-field">Seleccionar QR<select value={seleccionado} onChange={e => setSeleccionado(e.target.value)}>
         <option value="">Selecciona un QR</option>{lista.data.map(q => <option key={q.idPublico} value={q.idPublico}>{q.nombre}</option>)}</select></label>}
-      {qr && <><h3>{qr.nombre}</h3>{qr.qrData && qr.estado === 'ACTIVE' ? <QrBancario contenido={qr.qrData} archivo="xpay-qr-fijo.png" nombre="QR bancario fijo del comercio" />
-        : <p>Este QR no está disponible para recibir pagos. Consulta su estado.</p>}</>}
+      {qr && <><h3>{qr.nombre}</h3>{qr.qrRequiereRenovacion ? <p className="pasarela-notice pasarela-notice--warn" role="alert">Este QR fijo requiere actualización bancaria. No compartas la imagen anterior. {puedeCrearQrFijos ? 'Usa Crear QR fijo para emitir uno nuevo con la misma sede y nombre del punto de cobro.' : 'Solicita al administrador un QR fijo nuevo para este punto de cobro.'} El historial de ingresos del QR anterior se conserva.</p>
+        : qr.qrData && qr.estado === 'ACTIVE' ? <QrBancario contenido={qr.qrData} archivo="xpay-qr-fijo.png" nombre="QR bancario fijo del comercio" />
+          : <p>Este QR no está disponible para recibir pagos. Consulta su estado.</p>}</>}
       {!lista.loading && lista.data?.length === 0 && <p>No tienes un QR fijo registrado.</p>}
       <ActualizarCobro loading={lista.loading} error={lista.error} onActualizar={lista.refresh} />
     </section>{(pendiente || puedeCrearQrFijos) && <section className="pasarela-panel"><h2>{pendiente ? 'Recuperar QR pendiente' : 'Crear QR fijo'}</h2>

@@ -296,6 +296,149 @@ public sealed class LibranzaRecaudoWebhookReferenciaTests
         finally { await LimpiarAsync(cs, creados); }
     }
 
+    [Fact]
+    public async Task RenovacionInciertaYWebhookReceived_ConsultaDelPagoAnteriorSigueAplicandoUnaSolaVez()
+    {
+        if (!TryConnString(out var cs)) return;
+        var creados = new Sembrados();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<LoteRecaudoResponse>? renewal = null;
+        try
+        {
+            var s = await SembrarLoteAsync(cs, creados);
+            await MarcarQrAnteriorAsync(cs, s.IdLote);
+            var client = new AsyncQrClient(async _ =>
+            { entered.SetResult(); await release.Task; throw new PassportTransportException("Respuesta no confirmada."); });
+            renewal = RenovarAsync(cs, s, client);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var pid = NuevoPayment(creados);
+            var received = RawSettled(pid, Prefijo + s.Referencia)
+                .Replace(PassportInboundEventClassifier.EventInboundSettled, PassportInboundEventClassifier.EventInboundReceived)
+                .Replace("\"SETTLED\"", "\"RECEIVED\"");
+            await ProcesarAsync(cs, received);
+            release.SetResult();
+            await Assert.ThrowsAsync<PassportTransportException>(() => renewal);
+            await using (var v = NuevoContexto(cs))
+            {
+                var l = await v.LibranzaLotesRecaudo.AsNoTracking().SingleAsync(x => x.IdLote == s.IdLote);
+                Assert.Equal(LibranzaLoteEstados.PagoEnProceso, l.Estado);
+                Assert.Equal(LibranzaLoteEstados.QrEnCurso, l.QrEstado);
+                Assert.Equal("qr-anterior", l.PassportQrId);
+            }
+            var paymentClient = new FakePassportPaymentClient(new() { [pid] = PagoLiquidado(pid, s.Referencia) });
+            Assert.Equal(LibranzaRecaudoAplicacionService.ResAplicado,
+                (await ConciliarAsync(cs, s, pid, paymentClient)).Resultado);
+            Assert.Equal(LibranzaRecaudoAplicacionService.ResYaAplicado,
+                (await ConciliarAsync(cs, s, pid, paymentClient)).Resultado);
+            Assert.Equal(1, await ContarAplicacionesAsync(cs, s.IdLote));
+            Assert.All(paymentClient.PaymentIdsConsultados, x => Assert.Equal(pid, x));
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (renewal is not null) { try { await renewal; } catch { } }
+            await LimpiarAsync(cs, creados);
+        }
+    }
+
+    [Fact]
+    public async Task PagoDelQrAnteriorAplicadoDuranteRenovacion_NoSeReabreNiSeVuelveAAplicar()
+    {
+        if (!TryConnString(out var cs)) return;
+        var creados = new Sembrados();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<LoteRecaudoResponse>? renewal = null;
+        try
+        {
+            var s = await SembrarLoteAsync(cs, creados);
+            await MarcarQrAnteriorAsync(cs, s.IdLote);
+            var client = new AsyncQrClient(async req =>
+            {
+                entered.SetResult(); await release.Task;
+                var r = Respuesta(req); r.Id = "qr-respuesta-renovada"; r.QrCodeData = "0002010102126007PEREIRA"; return r;
+            });
+            renewal = RenovarAsync(cs, s, client);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            var pid = NuevoPayment(creados);
+            var paymentClient = new FakePassportPaymentClient(new() { [pid] = PagoLiquidado(pid, s.Referencia) });
+            Assert.Equal(LibranzaRecaudoAplicacionService.ResAplicado,
+                (await ConciliarAsync(cs, s, pid, paymentClient)).Resultado);
+            release.SetResult();
+            Assert.Equal(LibranzaLoteEstados.Aplicado, (await renewal).Estado);
+            await ProcesarAsync(cs, RawSettled(pid, Prefijo + s.Referencia));
+            Assert.Equal(1, await ContarAplicacionesAsync(cs, s.IdLote));
+            await using var v = NuevoContexto(cs);
+            var l = await v.LibranzaLotesRecaudo.AsNoTracking().SingleAsync(x => x.IdLote == s.IdLote);
+            Assert.Equal(LibranzaLoteEstados.Aplicado, l.Estado);
+            Assert.Equal("qr-anterior", l.PassportQrId);
+            Assert.Equal(pid, l.PassportPaymentId);
+            Assert.NotNull(l.IdTransaccionLedgerAplicacion);
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (renewal is not null) { try { await renewal; } catch { } }
+            await LimpiarAsync(cs, creados);
+        }
+    }
+
+    [Theory]
+    [InlineData("id")]
+    [InlineData("datos")]
+    [InlineData("fecha")]
+    public async Task PrimeraGeneracionEnCursoSinEvidenciaDeQrPrevio_NoConciliable(string ausente)
+    {
+        if (!TryConnString(out var cs)) return;
+        var creados = new Sembrados();
+        try
+        {
+            var s = await SembrarLoteAsync(cs, creados);
+            await using (var db = NuevoContexto(cs))
+            {
+                var l = await db.LibranzaLotesRecaudo.SingleAsync(x => x.IdLote == s.IdLote);
+                l.QrEstado = LibranzaLoteEstados.QrEnCurso;
+                l.FechaQrIntento = DateTime.UtcNow;
+                if (ausente == "id") l.PassportQrId = null;
+                if (ausente == "datos") l.QrCodeData = null;
+                if (ausente == "fecha") l.FechaQrGenerado = null;
+                await db.SaveChangesAsync();
+            }
+            var pid = NuevoPayment(creados);
+            Assert.Equal(LibranzaRecaudoAplicacionService.ResNoConciliable,
+                (await ConciliarAsync(cs, s, pid, new FakePassportPaymentClient(new() { [pid] = PagoLiquidado(pid, s.Referencia) }))).Resultado);
+            Assert.Equal(0, await ContarAplicacionesAsync(cs, s.IdLote));
+        }
+        finally { await LimpiarAsync(cs, creados); }
+    }
+
+    private static async Task MarcarQrAnteriorAsync(string cs, long idLote)
+    {
+        await using var db = NuevoContexto(cs);
+        var l = await db.LibranzaLotesRecaudo.SingleAsync(x => x.IdLote == idLote);
+        l.QrCodeData = "0002010102126012PEREIRA (RS)";
+        l.PassportQrId = "qr-anterior";
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task<LoteRecaudoResponse> RenovarAsync(string cs, Sembrado s, IPassportQrClient client)
+    {
+        await using var db = NuevoContexto(cs);
+        return await new LibranzaRecaudoService(db, client, Config(), NullLogger<LibranzaRecaudoService>.Instance)
+            .GenerarQrAsync(s.IdLote, s.IdConvenio, s.IdUsuario);
+    }
+
+    private sealed class AsyncQrClient(Func<PassportCreateQrCodeRequest, Task<PassportQrCodeResponse>> responder) : IPassportQrClient
+    {
+        public Task<PassportQrCodeResponse> CreateQrCodeAsync(PassportCreateQrCodeRequest request, CancellationToken cancellationToken = default)
+            => responder(request);
+        public Task<PassportDecodeQrCodeResponse> DecodeQrCodeAsync(PassportDecodeQrCodeRequest request, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+        public Task<(PassportDecodeQrCodeResponse? Response, string? RawResponseJson)> DecodeQrCodeWithRawCaptureAsync(PassportDecodeQrCodeRequest request, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
     private static PassportPaymentResponse PagoLiquidado(string pid, string referencia) => new()
     {
         Id = pid,

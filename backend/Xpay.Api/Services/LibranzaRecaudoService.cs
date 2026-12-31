@@ -143,23 +143,35 @@ public class LibranzaRecaudoService
         // Fase 1 (tx corta): marca EN_CURSO bajo lock ANTES de la llamada HTTP,
         // para que dos solicitudes no generen dos QR en paralelo.
         LibranzaLoteRecaudo lote;
+        DateTime fechaIntento;
+        string estadoInicial;
         await using (var tx = await _db.Database.BeginTransactionAsync())
         {
             lote = await BloquearLoteAsync(idLote, idConvenio);
 
-            if (lote.Estado == LibranzaLoteEstados.PendientePago && lote.QrEstado == LibranzaLoteEstados.QrGenerado)
+            var renovacion = lote.Estado == LibranzaLoteEstados.PendientePago
+                && PassportQrCityPolicy.RequiereRenovacion(lote.QrCodeData)
+                && lote.PassportPaymentId is null && lote.IdTransaccionLedgerAplicacion is null;
+            if (lote.Estado == LibranzaLoteEstados.PendientePago && lote.QrEstado == LibranzaLoteEstados.QrGenerado
+                && !PassportQrCityPolicy.RequiereRenovacion(lote.QrCodeData))
             {
                 await tx.CommitAsync();
                 return await ToResponseAsync(lote); // ya generado: misma respuesta, sin HTTP
             }
-            if (lote.Estado != LibranzaLoteEstados.Borrador)
+            if (lote.Estado != LibranzaLoteEstados.Borrador && !renovacion)
                 throw new InvalidOperationException($"El lote no admite generar QR en estado {lote.Estado}.");
             if (lote.QrEstado == LibranzaLoteEstados.QrEnCurso
                 && lote.FechaQrIntento > DateTime.UtcNow - VentanaReintentoQr)
                 throw new InvalidOperationException("La generación del QR de este lote está en curso. Intenta de nuevo en unos segundos.");
 
+            // La renovación conserva referencia, montos, detalles y estado del
+            // lote. Un pago del QR anterior sigue siendo conciliable mientras
+            // Passport emite el reemplazo; nunca se cancela ni se crea otro lote.
+            estadoInicial = lote.Estado;
+            fechaIntento = DateTime.UtcNow;
+            if (fechaIntento == lote.FechaQrIntento) fechaIntento = fechaIntento.AddTicks(1);
             lote.QrEstado       = LibranzaLoteEstados.QrEnCurso;
-            lote.FechaQrIntento = DateTime.UtcNow;
+            lote.FechaQrIntento = fechaIntento;
             await _db.SaveChangesAsync();
             await tx.CommitAsync();
         }
@@ -181,7 +193,7 @@ public class LibranzaRecaudoService
         catch (Exception ex) when (ex is PassportConfigurationException or InvalidOperationException)
         {
             // Fallo LOCAL: Passport no recibió nada; se libera la marca.
-            await LiberarMarcaQrAsync(idLote);
+            await LiberarMarcaQrAsync(idLote, fechaIntento);
             throw;
         }
 
@@ -198,14 +210,20 @@ public class LibranzaRecaudoService
             throw;
         }
 
-        var montoRespuesta = LibranzaRecaudoQrRequestBuilder.ParsearMonto(response.Amount?.Value);
-        if (string.IsNullOrWhiteSpace(response.Id) || string.IsNullOrWhiteSpace(response.QrCodeData)
-            || LibranzaRecaudoReferencia.ExtraerDePassport(response.QrCodeReference) != lote.ReferenciaPublica
-            || (response.Amount?.Value is not null && montoRespuesta != lote.MontoTotal)
-            || (response.Amount?.Currency is not null && response.Amount.Currency != "COP"))
+        try
         {
-            await LiberarMarcaQrAsync(idLote);
-            throw new PassportProtocolException("La respuesta de Passport no coincide con el lote (referencia, monto o datos del QR).");
+            var montoRespuesta = LibranzaRecaudoQrRequestBuilder.ParsearMonto(response.Amount?.Value);
+            if (string.IsNullOrWhiteSpace(response.Id) || string.IsNullOrWhiteSpace(response.QrCodeData)
+                || LibranzaRecaudoReferencia.ExtraerDePassport(response.QrCodeReference) != lote.ReferenciaPublica
+                || (response.Amount?.Value is not null && montoRespuesta != lote.MontoTotal)
+                || (response.Amount?.Currency is not null && response.Amount.Currency != "COP"))
+                throw new PassportProtocolException("La respuesta de Passport no coincide con el lote (referencia, monto o datos del QR).");
+            PassportQrCityPolicy.ExigirCiudadActualizada(response.QrCodeData);
+        }
+        catch (PassportProtocolException)
+        {
+            await LiberarMarcaQrAsync(idLote, fechaIntento);
+            throw;
         }
 
         // Relectura autoritativa: sin el Clear, EF devolvería la instancia ya
@@ -214,13 +232,21 @@ public class LibranzaRecaudoService
         await using (var tx = await _db.Database.BeginTransactionAsync())
         {
             lote = await BloquearLoteAsync(idLote, idConvenio);
-            if (lote.QrEstado == LibranzaLoteEstados.QrEnCurso && lote.Estado == LibranzaLoteEstados.Borrador)
+            if (lote.QrEstado == LibranzaLoteEstados.QrEnCurso && lote.FechaQrIntento == fechaIntento)
             {
-                lote.QrEstado        = LibranzaLoteEstados.QrGenerado;
-                lote.PassportQrId    = response.Id;
-                lote.QrCodeData      = response.QrCodeData;
-                lote.FechaQrGenerado = DateTime.UtcNow;
-                lote.Estado          = LibranzaLoteEstados.PendientePago;
+                // Un webhook pudo registrar o aplicar el pago durante el HTTP.
+                // Una respuesta vieja tampoco puede reemplazar la de un intento
+                // posterior que recuperó la misma referencia tras la ventana.
+                if (lote.Estado == estadoInicial && lote.PassportPaymentId is null
+                    && lote.IdTransaccionLedgerAplicacion is null)
+                {
+                    lote.QrEstado        = LibranzaLoteEstados.QrGenerado;
+                    lote.PassportQrId    = response.Id;
+                    lote.QrCodeData      = response.QrCodeData;
+                    lote.FechaQrGenerado = DateTime.UtcNow;
+                    lote.Estado          = LibranzaLoteEstados.PendientePago;
+                }
+                else RestaurarMarcaQr(lote);
                 await _db.SaveChangesAsync();
             }
             await tx.CommitAsync();
@@ -301,20 +327,29 @@ public class LibranzaRecaudoService
             .FirstOrDefaultAsync()
         ?? throw new KeyNotFoundException($"Lote {idLote} no encontrado.");
 
-    private async Task LiberarMarcaQrAsync(long idLote)
+    private async Task LiberarMarcaQrAsync(long idLote, DateTime fechaIntento)
     {
         _db.ChangeTracker.Clear();
         await using var tx = await _db.Database.BeginTransactionAsync();
         var lote = await _db.LibranzaLotesRecaudo
             .FromSqlInterpolated($"SELECT * FROM libranza_lotes_recaudo WITH (UPDLOCK, ROWLOCK) WHERE id_lote = {idLote}")
             .FirstOrDefaultAsync();
-        if (lote is not null && lote.QrEstado == LibranzaLoteEstados.QrEnCurso)
+        if (lote is not null && lote.QrEstado == LibranzaLoteEstados.QrEnCurso && lote.FechaQrIntento == fechaIntento)
         {
-            lote.QrEstado       = null;
-            lote.FechaQrIntento = null;
+            RestaurarMarcaQr(lote);
             await _db.SaveChangesAsync();
         }
         await tx.CommitAsync();
+    }
+
+    private static void RestaurarMarcaQr(LibranzaLoteRecaudo lote)
+    {
+        // La identidad anterior permanece para la conciliación de pagos tardíos.
+        // No se modifica estado del lote ni ningún dato financiero.
+        lote.QrEstado = !string.IsNullOrWhiteSpace(lote.PassportQrId)
+            && !string.IsNullOrWhiteSpace(lote.QrCodeData) && lote.FechaQrGenerado is not null
+            ? LibranzaLoteEstados.QrGenerado : null;
+        lote.FechaQrIntento = null;
     }
 
     internal static void ValidarLock(int resultado)
@@ -368,7 +403,8 @@ public class LibranzaRecaudoService
         FechaCreacion          = l.FechaCreacion,
         FechaCierre            = l.FechaCierre,
         QrEstado               = l.QrEstado,
-        QrCodeData             = l.QrCodeData,
+        QrCodeData             = PassportQrCityPolicy.RequiereRenovacion(l.QrCodeData) ? null : l.QrCodeData,
+        QrRequiereRenovacion   = PassportQrCityPolicy.RequiereRenovacion(l.QrCodeData),
         FechaQrGenerado        = l.FechaQrGenerado,
         FechaPagoRecibido      = l.FechaPagoRecibido,
         FechaFondosConfirmados = l.FechaFondosConfirmados,

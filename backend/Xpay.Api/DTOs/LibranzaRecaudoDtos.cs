@@ -30,6 +30,7 @@ public class LoteRecaudoResponse
     public DateTime? FechaAplicacion        { get; set; }
     public string?   MotivoRevision         { get; set; }
     public List<LoteRecaudoDetalleResponse> Detalles { get; set; } = new();
+    public bool QrRequiereRenovacion { get; set; }
 }
 
 public class LoteRecaudoDetalleResponse
