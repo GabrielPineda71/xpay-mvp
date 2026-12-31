@@ -11,6 +11,19 @@ GO
 IF OBJECT_ID('dbo.wallet_recargas_breb','U') IS NULL OR OBJECT_ID('dbo.passport_webhook_events','U') IS NULL
     THROW 59600,N'Migración060 requiere recargas052 y eventos Passport.',1;
 DECLARE @Instalada BIT=CASE WHEN OBJECT_ID('dbo.wallet_recargas_breb_inbox','U') IS NOT NULL OR OBJECT_ID('dbo.wallet_recargas_breb_cursor','U') IS NOT NULL OR COL_LENGTH('dbo.wallet_recargas_breb','id_inbox') IS NOT NULL THEN 1 ELSE 0 END;
+-- La migración 075 sólo admite la columna y el filtro conocidos; no
+-- convierte un índice debilitado o una columna parcial en una versión válida.
+IF COL_LENGTH('dbo.wallet_recarga_breb_qrs','es_vigente') IS NOT NULL AND (
+ NOT EXISTS(SELECT 1 FROM sys.columns c JOIN sys.default_constraints d ON d.parent_object_id=c.object_id AND d.parent_column_id=c.column_id
+  WHERE c.object_id=OBJECT_ID('dbo.wallet_recarga_breb_qrs') AND c.name='es_vigente' AND TYPE_NAME(c.user_type_id)='bit' AND c.is_nullable=0 AND c.is_computed=0 AND c.is_identity=0
+   AND d.name='df_wrbq_es_vigente' AND REPLACE(REPLACE(REPLACE(d.definition,'(',''),')',''),' ','')='1')
+ OR NOT EXISTS(SELECT 1 FROM sys.indexes i WHERE i.object_id=OBJECT_ID('dbo.wallet_recarga_breb_qrs') AND i.name='uq_wrbq_wallet'
+  AND i.is_unique=1 AND i.is_unique_constraint=0 AND i.is_disabled=0 AND i.ignore_dup_key=0 AND i.has_filter=1
+  AND INDEX_COL('dbo.wallet_recarga_breb_qrs',i.index_id,1)='id_wallet' AND INDEX_COL('dbo.wallet_recarga_breb_qrs',i.index_id,2) IS NULL
+  AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(i.filter_definition),'[',''),']',''),'(',''),')',''),' ','')='ES_VIGENTE=1'))
+ THROW 59601,N'La vigencia QR instalada no corresponde a la migración 075.',1;
+
+DECLARE @QrVigente075 BIT=CASE WHEN COL_LENGTH('dbo.wallet_recarga_breb_qrs','es_vigente') IS NULL THEN 0 ELSE 1 END;
 BEGIN TRANSACTION;
 IF @Instalada=1
 BEGIN
@@ -33,7 +46,7 @@ IF EXISTS (
  ('dbo.wallet_recargas_breb','uq_wrb_ledger','id_transaccion_ledger',0,''),
  ('dbo.wallet_recargas_breb','uq_wrb_evento','id_evento_settled',1,'ID_EVENTO_SETTLEDISNOTNULL'),
  ('dbo.wallet_recargas_breb','uq_wrb_inbox','id_inbox',1,'ID_INBOXISNOTNULL'),
- ('dbo.wallet_recarga_breb_qrs','uq_wrbq_wallet','id_wallet',0,''),
+ ('dbo.wallet_recarga_breb_qrs','uq_wrbq_wallet','id_wallet',@QrVigente075,CASE WHEN @QrVigente075=1 THEN 'ES_VIGENTE=1' ELSE '' END),
  ('dbo.wallet_recarga_breb_qrs','uq_wrbq_referencia','referencia',0,'')
  ) e(tabla,nombre,columna,filtrado,filtro)
  LEFT JOIN sys.indexes i ON i.object_id=OBJECT_ID(e.tabla) AND i.name=e.nombre
@@ -152,7 +165,7 @@ IF EXISTS (
  ('dbo.wallet_recargas_breb','uq_wrb_ledger','id_transaccion_ledger',0,''),
  ('dbo.wallet_recargas_breb','uq_wrb_evento','id_evento_settled',1,'ID_EVENTO_SETTLEDISNOTNULL'),
  ('dbo.wallet_recargas_breb','uq_wrb_inbox','id_inbox',1,'ID_INBOXISNOTNULL'),
- ('dbo.wallet_recarga_breb_qrs','uq_wrbq_wallet','id_wallet',0,''),
+ ('dbo.wallet_recarga_breb_qrs','uq_wrbq_wallet','id_wallet',@QrVigente075,CASE WHEN @QrVigente075=1 THEN 'ES_VIGENTE=1' ELSE '' END),
  ('dbo.wallet_recarga_breb_qrs','uq_wrbq_referencia','referencia',0,'')
  ) e(tabla,nombre,columna,filtrado,filtro)
  LEFT JOIN sys.indexes i ON i.object_id=OBJECT_ID(e.tabla) AND i.name=e.nombre

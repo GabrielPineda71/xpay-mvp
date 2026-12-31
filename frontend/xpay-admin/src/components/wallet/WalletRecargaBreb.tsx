@@ -36,11 +36,13 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
   const [recarga, setRecarga] = useState<RecargaQr | null>(null);
   const [cargando, setCargando] = useState(true);
   const [generando, setGenerando] = useState(false);
+  const [consultaPendiente, setConsultaPendiente] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [qrSrc, setQrSrc] = useState<string | null>(null);
   const [qrError, setQrError] = useState(false);
   const [intentoMostrar, setIntentoMostrar] = useState(0);
   const solicitud = useRef(0);
+  const intentoSinConfirmar = useRef(false);
 
   useEffect(() => {
     const actual = ++solicitud.current;
@@ -49,6 +51,8 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
         if (solicitud.current !== actual) return;
         if (!respuesta.success) throw new Error(respuesta.message ?? 'No se pudo consultar tu QR de recarga.');
         setRecarga(respuesta.data);
+        intentoSinConfirmar.current = respuesta.data?.estado === 'GENERANDO';
+        setConsultaPendiente(respuesta.data?.estado === 'GENERANDO');
       })
       .catch(err => {
         if (solicitud.current === actual) setError((err as Error).message);
@@ -77,6 +81,7 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
     setError(null);
     setCargando(true);
     setGenerando(crear);
+    if (crear) { intentoSinConfirmar.current = true; setConsultaPendiente(true); }
     try {
       const respuesta = crear
         ? await post<RespuestaRecargaQr>(ENDPOINT, {}, undefined, 45_000)
@@ -84,11 +89,16 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       if (solicitud.current !== actual) return;
       if (!respuesta.success) throw new Error(respuesta.message ?? 'No se pudo obtener tu QR de recarga.');
       setRecarga(respuesta.data);
+      if (respuesta.data?.estado === 'GENERANDO') { intentoSinConfirmar.current = true; setConsultaPendiente(true); }
+      else if (respuesta.data?.estado === 'PENDIENTE'
+        || respuesta.data?.estado === 'ACTIVO' && respuesta.data.qrCodeData) {
+        intentoSinConfirmar.current = false; setConsultaPendiente(false);
+      } else if (!intentoSinConfirmar.current) setConsultaPendiente(false);
       if (!crear) await onActualizarSaldo();
     } catch (err) {
       if (solicitud.current !== actual) return;
       setError(err instanceof HttpUncertainError
-        ? 'La generación sigue pendiente de confirmar. Pulsa Actualizar estado para consultar tu QR.'
+        ? 'La generación sigue pendiente de confirmar. Pulsa Consultar generación; no solicites otro QR.'
         : (err as Error).message);
     } finally {
       if (solicitud.current === actual) {
@@ -105,7 +115,7 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       <p>El pago se recibe en XPAY y se abona a tu Wallet cuando el banco lo confirme.</p>
 
       {recarga?.estado === 'RENOVACION_REQUERIDA' && (
-        <p role="status">Tu QR de recarga necesita renovarse. Genera uno nuevo y utiliza esa imagen para tus próximas recargas.</p>
+        <p role="status">Tu QR de recarga necesita reemplazarse. Genera un QR nuevo y utiliza esa imagen para tus próximas recargas. Tu Wallet y sus recargas anteriores se conservan.</p>
       )}
 
       {recarga?.estado === 'ACTIVO' && qrSrc && (
@@ -126,16 +136,14 @@ export function WalletRecargaBreb({ onActualizarSaldo }: WalletRecargaBrebProps)
       )}
       {cargando && <p role="status">{generando ? 'Generando tu QR…' : 'Consultando recargas…'}</p>}
       {error && <p role="alert" className="wallet-receive-error">{error}</p>}
-      {!(recarga?.estado === 'ACTIVO' && recarga.qrCodeData) && !cargando && (
+      {!(recarga?.estado === 'ACTIVO' && recarga.qrCodeData) && !consultaPendiente && !cargando && (
         <button type="button" className="wallet-receive-generate-btn" onClick={() => void consultar(true)}>
-          {recarga?.estado === 'RENOVACION_REQUERIDA'
-            ? error ? 'Reintentar renovación del QR' : 'Renovar mi QR de recarga'
-            : error ? 'Reintentar generación del QR' : 'Generar mi QR de recarga'}
+          Generar un QR nuevo
         </button>
       )}
       <button type="button" className="wallet-send-secondary-btn" disabled={cargando}
         onClick={() => void consultar(false)}>
-        Actualizar estado
+        {consultaPendiente ? 'Consultar generación' : 'Actualizar estado'}
       </button>
 
       {!!recarga?.recargas.length && (

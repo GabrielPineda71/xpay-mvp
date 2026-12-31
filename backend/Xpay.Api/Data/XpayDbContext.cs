@@ -252,6 +252,7 @@ public partial class XpayDbContext : DbContext
         e.Property(x => x.IdRecargaQr).HasColumnName("id_recarga_qr");
         e.Property(x => x.IdWallet).HasColumnName("id_wallet");
         e.Property(x => x.IdUsuario).HasColumnName("id_usuario");
+        e.Property(x => x.EsVigente).HasColumnName("es_vigente").HasDefaultValue(true).ValueGeneratedNever();
         e.Property(x => x.Referencia).HasColumnName("referencia").HasMaxLength(17).IsUnicode(false);
         e.Property(x => x.Estado).HasColumnName("estado").HasMaxLength(20).IsUnicode(false);
         e.Property(x => x.PassportAccountId).HasColumnName("passport_account_id").HasMaxLength(36).IsUnicode(false);
@@ -262,7 +263,7 @@ public partial class XpayDbContext : DbContext
         e.Property(x => x.FechaCreacion).HasColumnName("fecha_creacion");
         e.Property(x => x.FechaIntento).HasColumnName("fecha_intento");
         e.Property(x => x.FechaGeneracion).HasColumnName("fecha_generacion");
-        e.HasIndex(x => x.IdWallet).IsUnique().HasDatabaseName("uq_wrbq_wallet");
+        e.HasIndex(x => x.IdWallet).IsUnique().HasFilter("[es_vigente] = (1)").HasDatabaseName("uq_wrbq_wallet");
         e.HasIndex(x => x.Referencia).IsUnique().HasDatabaseName("uq_wrbq_referencia");
     }
 

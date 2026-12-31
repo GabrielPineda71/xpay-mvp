@@ -30,7 +30,7 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):guard.validate(root)
 
     def test_each_new_financial_family_is_mandatory(self):
-        for cls in ("ComercioPasarelaTarifasSqlTests","ComercioTarifaConfiguracionSqlTests","ComercioTarifaMigracionSqlTests","BrebLlaveAutomaticaSqlTests","PasarelaAdministradoresAprobadosSqlTests"):
+        for cls in ("ComercioPasarelaTarifasSqlTests","ComercioTarifaConfiguracionSqlTests","ComercioTarifaMigracionSqlTests","BrebLlaveAutomaticaSqlTests","PasarelaAdministradoresAprobadosSqlTests","WalletRecargaBrebSqlTests","WalletQrVigenciaSqlTests"):
             root=sample();rows=root.find("t:Results",guard.NS)
             rows.remove(next(r for r in rows if f".{cls}." in r.get("testName")))
             with self.assertRaises(ValueError):guard.validate(root)

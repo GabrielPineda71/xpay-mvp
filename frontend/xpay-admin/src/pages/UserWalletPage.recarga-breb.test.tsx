@@ -59,7 +59,7 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
   it('abre desde el saldo y genera un QR compartible sin pedir ni enviar un monto', async () => {
     mockPost.mockResolvedValue({ success: true, data: QR });
     await abrirDesdeSaldo();
-    await userEvent.click(await screen.findByRole('button', { name: 'Generar mi QR de recarga' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
 
     expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toHaveAttribute('src', QR_IMAGE);
     expect(mockPost).toHaveBeenCalledExactlyOnceWith(ENDPOINT, {}, undefined, 45_000);
@@ -93,29 +93,29 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
     expect(consultasQr).toBe(2);
   });
 
-  it('renueva el QR indicado por la API y conserva las recargas anteriores', async () => {
+  it('reemplaza el QR indicado por la API con otra emisión y conserva las recargas anteriores', async () => {
     const anterior = {
       ...QR, estado: 'RENOVACION_REQUERIDA', qrCodeData: null,
       recargas: [{ idRecarga: 15, valor: 12345, fecha: '2026-11-17T20:00:00Z', estado: 'APLICADA' }],
     };
-    const actualizado = { ...anterior, estado: 'ACTIVO', qrCodeData: 'payload-nuevo-emitido-por-api' };
+    const actualizado = { ...anterior, idRecargaQr: 10, referencia: 'WNUEVA12345678901', estado: 'ACTIVO', qrCodeData: 'payload-nuevo-emitido-por-api' };
     mockGet.mockResolvedValue({ success: true, data: anterior });
     mockPost.mockResolvedValue({ success: true, data: actualizado });
     render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
 
-    expect(await screen.findByText(/Tu QR de recarga necesita renovarse/)).toBeInTheDocument();
+    expect(await screen.findByText(/Tu QR de recarga necesita reemplazarse/)).toBeInTheDocument();
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Enviar a WhatsApp' })).not.toBeInTheDocument();
     expect(mockToDataURL).not.toHaveBeenCalled();
     expect(screen.getByText('$ 12.345')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Renovar mi QR de recarga' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Generar un QR nuevo' }));
 
     expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
     expect(mockPost).toHaveBeenCalledExactlyOnceWith(ENDPOINT, {}, undefined, 45_000);
     expect(mockToDataURL).toHaveBeenCalledExactlyOnceWith(actualizado.qrCodeData, expect.any(Object));
     expect(screen.getByRole('button', { name: 'Enviar a WhatsApp' })).toBeEnabled();
     expect(screen.getByText('$ 12.345')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Renovar mi QR de recarga' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
   });
 
   it.each(['RENOVACION_REQUERIDA', 'GENERANDO', 'PENDIENTE'])(
@@ -123,9 +123,10 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
       mockGet.mockResolvedValue({ success: true, data: { ...QR, estado } });
       render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
 
-      await screen.findByRole('button', { name: estado === 'RENOVACION_REQUERIDA' ? 'Renovar mi QR de recarga' : 'Generar mi QR de recarga' });
+      await screen.findByRole('button', { name: estado === 'GENERANDO' ? 'Consultar generación' : 'Generar un QR nuevo' });
       expect(screen.queryByRole('img')).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: 'Enviar a WhatsApp' })).not.toBeInTheDocument();
+      if (estado === 'GENERANDO') expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
       expect(mockToDataURL).not.toHaveBeenCalled();
       expect(mockPost).not.toHaveBeenCalled();
     },
@@ -140,10 +141,10 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
       throw new HttpUncertainError('Respuesta pendiente');
     });
     render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
-    await userEvent.click(await screen.findByRole('button', { name: 'Renovar mi QR de recarga' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/pendiente de confirmar/);
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
 
     expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
     expect(mockPost).toHaveBeenCalledTimes(1);
@@ -160,29 +161,67 @@ describe('Recarga Bre-B desde Mi Wallet', () => {
       throw new HttpUncertainError('Respuesta pendiente');
     });
     await abrirDesdeSaldo();
-    await userEvent.click(await screen.findByRole('button', { name: 'Generar mi QR de recarga' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/pendiente de confirmar/);
-    await userEvent.click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
 
     expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
     expect(mockPost).toHaveBeenCalledTimes(1);
   });
 
-  it('permite reintentar una generación fallida con una nueva acción del usuario', async () => {
-    mockPost.mockRejectedValueOnce(new Error('La generación del QR está en curso.'))
+  it('consulta un fallo definitivo antes de permitir una nueva acción de creación', async () => {
+    let fallo = false;
+    mockGet.mockImplementation((path: string) => path === ENDPOINT && fallo
+      ? Promise.resolve({ success: true, data: { ...QR, estado: 'PENDIENTE', qrCodeData: null } })
+      : routedGet(path));
+    mockPost.mockImplementationOnce(async () => { fallo = true; throw new Error('No se confirmó la generación.'); })
       .mockResolvedValueOnce({ success: true, data: QR });
     await abrirDesdeSaldo();
-    await userEvent.click(await screen.findByRole('button', { name: 'Generar mi QR de recarga' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('La generación del QR está en curso.');
-    const reintentar = await screen.findByRole('button', { name: 'Reintentar generación del QR' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se confirmó la generación.');
+    expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
     expect(mockPost).toHaveBeenCalledTimes(1);
-    await userEvent.click(reintentar);
+    await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
 
     expect(await screen.findByRole('img', { name: /QR Bre-B para recargar mi Wallet/ })).toBeInTheDocument();
     expect(mockPost).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Reintentar generación del QR' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
+  });
+
+  it.each(['sin resultado', 'QR anterior', '404', 'error de conexión'])(
+    'mantiene una generación incierta en consulta tras %s y no vuelve a crear', async caso => {
+      let solicitado = false;
+      mockGet.mockImplementation((path: string) => {
+        if (path !== ENDPOINT) return routedGet(path);
+        if (!solicitado || caso === 'sin resultado') return Promise.resolve({ success: true, data: null });
+        if (caso === 'QR anterior') return Promise.resolve({ success: true, data: { ...QR, estado: 'RENOVACION_REQUERIDA', qrCodeData: null } });
+        return Promise.reject(new Error(caso));
+      });
+      mockPost.mockImplementation(async () => { solicitado = true; throw new HttpUncertainError('Respuesta pendiente'); });
+      render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
+      await userEvent.click(await screen.findByRole('button', { name: 'Generar un QR nuevo' }));
+      await screen.findByRole('alert');
+      await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Consultar generación' })).toBeEnabled());
+      expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
+      await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(3));
+      expect(mockPost).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('puede iniciar su primer QR cuando una consulta fallida luego confirma que no hay emisión', async () => {
+    mockGet.mockRejectedValueOnce(new Error('Consulta no disponible'))
+      .mockResolvedValue({ success: true, data: null });
+    render(<WalletRecargaBreb onActualizarSaldo={vi.fn()} />);
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button', { name: 'Generar un QR nuevo' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Consultar generación' }));
+    expect(await screen.findByRole('button', { name: 'Generar un QR nuevo' })).toBeEnabled();
+    expect(mockPost).not.toHaveBeenCalled();
   });
 
   it('permite volver a mostrar el QR si falla la imagen sin crear otro código', async () => {

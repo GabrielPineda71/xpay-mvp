@@ -1,0 +1,32 @@
+{
+  "migration": "075_wallet_qr_vigencia.sql",
+  "sha256": "fac1e0fa68cf966639c0e1306d25d0dbdc76c646f3d796d0b17b704351597d74",
+  "requires": [
+    "052_wallet_recarga_breb.sql",
+    "060_wallet_recarga_breb_conciliacion.sql"
+  ],
+  "scope": "wallet_recarga_breb_qrs_metadata_only",
+  "currentColumn": "es_vigente",
+  "currentType": "BIT NOT NULL DEFAULT(1)",
+  "currentUniqueIndex": "uq_wrbq_wallet",
+  "currentFilter": "es_vigente=1",
+  "preservedKeys": [
+    "pk_wrbq",
+    "uq_wrbq_referencia",
+    "uq_wrbq_qr_wallet"
+  ],
+  "preservedForeignKeys": [
+    "fk_wrbq_wallet",
+    "fk_wrbq_usuario",
+    "fk_wrb_qr_wallet"
+  ],
+  "financialDataWrites": false,
+  "historyDeletion": false,
+  "automaticRollback": false,
+  "deploymentOrder": [
+    "schema_075",
+    "api_with_explicit_current_selection",
+    "controlled_qr_replacement"
+  ],
+  "oldApiRollbackAfterHistory": false
+}
