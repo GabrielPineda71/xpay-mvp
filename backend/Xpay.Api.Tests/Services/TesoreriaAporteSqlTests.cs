@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using System.Data.Common;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Xpay.Api.Common;
@@ -47,6 +49,96 @@ public sealed class TesoreriaAporteSqlTests
         r.ReferenciaSoporte+=" alterado";
         await Assert.ThrowsAsync<IdempotencyConflictException>(()=>f.Service(check).RegistrarAsync(f.Actor,r,null,default));
         Assert.Equal(0,f.Provider.Posts);
+    }
+
+    [TesoreriaSqlFact]
+    public async Task Recibo_confirmado_entre_lectura_inicial_y_caso_se_recupera_sin_repetir_clasificacion()
+    {
+        if (!TesoreriaSqlPruebas.Conexion(out var cs)) return;
+        var f = await Fixture.Crear(cs);
+        await using var initial = f.Open();
+        var walletCount = await initial.Wallets.CountAsync();
+        var movementCount = await initial.WalletMovimientos.CountAsync();
+        var budgets = await initial.TesoreriaPresupuestos.AsNoTracking().OrderBy(x => x.IdCuentaOperativa)
+            .Select(x => new { x.IdCuentaOperativa, x.FondosAsignados, x.TopeSolicitado, x.Version }).ToListAsync();
+        var proof = await f.Proof(initial);
+        var pause = new PausarPrimeraLecturaInbox();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        await using var slower = f.Open(pause);
+        Task<TesoreriaAporteResponse>? pending = null;
+        try
+        {
+            pending = f.Service(slower).RegistrarAsync(f.Actor, f.Request(), proof, deadline.Token);
+            await pause.Iniciada.Task.WaitAsync(TimeSpan.FromSeconds(15), deadline.Token);
+            // The slower request has already read no receipt, but has not read
+            // the inbox yet. Complete the same operation on a separate context.
+            Assert.Equal(1, pause.LecturasRecibo);
+            Assert.Equal(0, f.Provider.Gets);
+            TesoreriaAporteResponse winner;
+            await using (var faster = f.Open())
+                winner = await f.Service(faster).RegistrarAsync(f.Actor, f.Request(), proof, deadline.Token)
+                    .WaitAsync(TimeSpan.FromSeconds(15), deadline.Token);
+            Assert.False(winner.YaAplicado);
+            Assert.Equal(1, f.Provider.Gets);
+            pause.Continuar.TrySetResult();
+            var replay = await pending.WaitAsync(TimeSpan.FromSeconds(15), deadline.Token);
+            Assert.True(replay.YaAplicado);
+            Assert.Equal(winner.IdAporte, replay.IdAporte);
+            Assert.Equal(2, pause.LecturasRecibo);
+            Assert.Equal(1, f.Provider.Gets);
+            Assert.Equal(0, f.Provider.Posts);
+
+            await using var check = f.Open();
+            var receipt = Assert.Single(await check.TesoreriaAportes.Where(x => x.IdInbox == f.Case).ToListAsync());
+            Assert.Equal(winner.IdAporte, receipt.IdAporte);
+            Assert.Equal(1, await check.LedgerTransacciones.CountAsync(x => x.CreadoPor == f.Actor && x.TipoTransaccion == "TESORERIA_APORTE"));
+            var moves = await check.LedgerMovimientos.Where(x => x.IdTransaccionLedger == receipt.IdTransaccionLedger).ToListAsync();
+            Assert.Equal(2, moves.Count);
+            Assert.Equal(f.Amount, moves.Where(x => x.Naturaleza == "D").Sum(x => x.Valor));
+            Assert.Equal(f.Amount, moves.Where(x => x.Naturaleza == "C").Sum(x => x.Valor));
+            var owner = Assert.Single(await check.PassportInboundAsignaciones.Where(x => x.PassportPaymentId == f.Payment).ToListAsync());
+            Assert.Equal(PassportInboundOwnershipService.TesoreriaAporte, owner.Producto);
+            Assert.Equal(f.Case, owner.IdRecurso);
+            Assert.Equal(walletCount, await check.Wallets.CountAsync());
+            Assert.Equal(movementCount, await check.WalletMovimientos.CountAsync());
+            Assert.Equal(budgets, await check.TesoreriaPresupuestos.AsNoTracking().OrderBy(x => x.IdCuentaOperativa)
+                .Select(x => new { x.IdCuentaOperativa, x.FondosAsignados, x.TopeSolicitado, x.Version }).ToListAsync());
+
+            // Recovery never accepts a different payload, actor, source account
+            // or case. A changed, unregistered case still throws the original
+            // validation error; it is not turned into a successful replay.
+            var altered = f.Request(); altered.ReferenciaSoporte += " alterado";
+            await Assert.ThrowsAsync<IdempotencyConflictException>(() => f.Service(check).RegistrarAsync(f.Actor, altered, null, deadline.Token));
+            var other = await Fixture.Crear(cs);
+            await using var otherDb = other.Open();
+            await Assert.ThrowsAsync<IdempotencyConflictException>(() => other.Service(otherDb).RegistrarAsync(other.Actor, f.Request(), null, deadline.Token));
+            var wrongCase = f.Request(); wrongCase.IdCaso = other.Case;
+            await Assert.ThrowsAsync<IdempotencyConflictException>(() => f.Service(check).RegistrarAsync(f.Actor, wrongCase, null, deadline.Token));
+            var expectedAccount = f.Config[PassportOptions.EnvOperationalAccountId];
+            try
+            {
+                f.Config[PassportOptions.EnvOperationalAccountId] = Guid.NewGuid().ToString("D");
+                await Assert.ThrowsAsync<InvalidOperationException>(() => f.Service(check).RegistrarAsync(f.Actor, f.Request(), null, deadline.Token));
+            }
+            finally { f.Config[PassportOptions.EnvOperationalAccountId] = expectedAccount; }
+            var changed = await otherDb.WalletRecargasBrebInbox.SingleAsync(x => x.IdInbox == other.Case);
+            changed.Valor = other.Amount + 1;
+            await otherDb.SaveChangesAsync(deadline.Token);
+            var otherProof = await other.Proof(otherDb);
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => other.Service(otherDb)
+                .RegistrarAsync(other.Actor, other.Request(), otherProof, deadline.Token));
+            Assert.Equal("El ingreso cambió o ya tiene destinatario. Actualiza y revisa su clasificación.", error.Message);
+            Assert.False(await otherDb.TesoreriaAportes.AnyAsync(x => x.IdInbox == other.Case));
+            Assert.Equal(0, other.Provider.Gets);
+            Assert.Equal(0, other.Provider.Posts);
+            Assert.Equal(1, f.Provider.Gets);
+        }
+        finally
+        {
+            pause.Continuar.TrySetResult();
+            await deadline.CancelAsync();
+            if (pending is not null) { try { await pending.WaitAsync(TimeSpan.FromSeconds(5)); } catch { } }
+        }
     }
 
     [TesoreriaSqlFact]
@@ -152,7 +244,12 @@ public sealed class TesoreriaAporteSqlTests
             [TesoreriaAporteService.Clave]="true",["XPAY_TESORERIA_PREPARACION_HABILITADA"]="true" }).Build();
         internal long Actor,Case;internal decimal Amount=119;internal string Payment=Guid.NewGuid().ToString("D");internal Guid Operation=Guid.NewGuid();
         internal string Hash="";internal Provider Provider=new();
-        internal XpayDbContext Open()=>new(new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(cs).Options);
+        internal XpayDbContext Open(DbCommandInterceptor? interceptor=null)
+        {
+            var options = new DbContextOptionsBuilder<XpayDbContext>().UseSqlServer(cs);
+            if (interceptor is not null) options.AddInterceptors(interceptor);
+            return new(options.Options);
+        }
         internal TesoreriaAporteService Service(XpayDbContext db)=>new(db,Config,new(db),new(db,Config),Provider,new(Config,AmbienteXpayTests.Ambiente("Production")),TimeProvider.System);
         internal RegistrarTesoreriaAporteRequest Request()=>new(){IdOperacion=Operation,IdCaso=Case,HuellaRevision=Hash,ValorEsperado=Amount,Origen="PRESTAMO_SOCIOS",ReferenciaSoporte="Soporte sintético de ingreso",ConfirmoFondosEmpresa=true};
         internal async Task<PruebaPinTransaccional> Proof(XpayDbContext db)=>(await PruebaPinTransaccional.AutenticarAsync(db,Actor,"258014")).Prueba??throw new InvalidOperationException("PIN fixture inválido.");
@@ -185,5 +282,25 @@ public sealed class TesoreriaAporteSqlTests
         public Task<PassportPaymentResponse> CreateBrebPaymentAsync(PassportCreatePaymentRequest request,CancellationToken ct=default){Interlocked.Increment(ref Posts);throw new InvalidOperationException("No POST in an inflow classification.");}
         public async Task<PassportPaymentResponse> RetrievePaymentAsync(string id,CancellationToken ct=default)
         {Interlocked.Increment(ref Gets);Assert.Equal(Payment,id);if(AfterGet is not null)await AfterGet();return new(){Id=Payment,AccountId=Change=="cuenta"?Guid.NewGuid().ToString("D"):Fixture.Account,Status=Change=="estado"?"PROCESSING":"SETTLED",Direction="INBOUND",QrCodeReference=Reference,Amount=new(){Value=Change=="valor"?Amount+1:Amount,Currency=Change=="moneda"?"USD":"COP"}};}
+    }
+
+    private sealed class PausarPrimeraLecturaInbox : DbCommandInterceptor
+    {
+        private int lecturasRecibo;
+        public int LecturasRecibo => Volatile.Read(ref lecturasRecibo);
+        public TaskCompletionSource Iniciada { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Continuar { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM [tesoreria_aportes]", StringComparison.Ordinal))
+                Interlocked.Increment(ref lecturasRecibo);
+            if (command.CommandText.Contains("FROM [wallet_recargas_breb_inbox]", StringComparison.Ordinal)
+                && Iniciada.TrySetResult())
+                await Continuar.Task.WaitAsync(TimeSpan.FromSeconds(20), cancellationToken);
+            return result;
+        }
     }
 }
